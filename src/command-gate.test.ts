@@ -91,7 +91,7 @@ describe('normal messages pass through', () => {
 // Each row: message text and the runner-handled command it executes, if any
 // (mirrored in container/agent-runner/src/slash-command.test.ts). A non-admin
 // must be denied exactly the rows the runner would execute.
-const RUNNER_COMMAND_CORPUS: Array<[string, '/clear' | '/upload-trace' | null]> = [
+const RUNNER_COMMAND_CORPUS: Array<[string, '/clear' | '/clear-review' | '/upload-trace' | null]> = [
   ['/clear', '/clear'],
   ['/CLEAR', '/clear'],
   ['  /clear now ', '/clear'],
@@ -107,6 +107,10 @@ const RUNNER_COMMAND_CORPUS: Array<[string, '/clear' | '/upload-trace' | null]> 
   ['/clear@', null],
   ['/clear@bot.', null],
   ['/clear@bot/x', null],
+  ['/clear-review', '/clear-review'],
+  ['/clear-review@somebot', '/clear-review'],
+  ['/CLEAR-REVIEW now', '/clear-review'],
+  ['/clear-reviewx', null],
   ['/upload-trace', '/upload-trace'],
   ['/upload-trace@somebot', '/upload-trace'],
   ['/UPLOAD-TRACE now', '/upload-trace'],

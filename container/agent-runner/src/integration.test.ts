@@ -592,6 +592,44 @@ describe('poll loop — /clear command', () => {
   });
 });
 
+describe('poll loop — /clear-review command', () => {
+  it('clears session, then runs a fresh query with the review instruction', async () => {
+    setContinuation('mock', 'existing-session-id');
+
+    getInboundDb()
+      .prepare(
+        `INSERT INTO messages_in (id, kind, timestamp, status, platform_id, channel_type, content)
+         VALUES ('m-review', 'chat', datetime('now'), 'pending', 'chan-1', 'discord', ?)`,
+      )
+      .run(JSON.stringify({ text: '/clear-review' }));
+
+    let seenPrompt = '';
+    let seenContinuation: string | undefined = 'unset';
+    const provider = new MockProvider({}, (prompt) => {
+      seenPrompt = prompt;
+      return '<message to="discord-test">saved notes</message>';
+    });
+    const originalQuery = provider.query.bind(provider);
+    provider.query = (input) => {
+      seenContinuation = input.continuation;
+      return originalQuery(input);
+    };
+    const controller = new AbortController();
+    const loopPromise = runPollLoopWithTimeout(provider, controller.signal, 3000);
+
+    await waitFor(() => getUndeliveredMessages().length >= 2, 3000);
+    controller.abort();
+
+    const texts = getUndeliveredMessages().map((m) => JSON.parse(m.content).text);
+    expect(texts[0]).toContain('Session cleared.');
+    expect(seenContinuation).toBeUndefined();
+    expect(seenPrompt).toContain('clear-review skill');
+    expect(seenPrompt).not.toContain('<recent-history>');
+
+    await loopPromise.catch(() => {});
+  });
+});
+
 /**
  * Provider that throws on every query, simulating API failures.
  */

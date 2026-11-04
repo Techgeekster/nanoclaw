@@ -19,6 +19,7 @@ const FILTERED_COMMANDS = new Set(
 );
 const ADMIN_COMMANDS = new Set([
   '/clear',
+  '/clear-review',
   '/upload-trace',
   ...listProviderHostContracts().flatMap((contract) => contract.commands?.nativeAdmin ?? []),
 ]);

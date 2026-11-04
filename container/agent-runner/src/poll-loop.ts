@@ -34,6 +34,7 @@ import {
 } from './formatter.js';
 import { stripHarnessTagArtifacts } from './harness-tag-strip.js';
 import { isUploadTraceCommand, uploadTrace } from './upload-trace.js';
+import { isClearReviewCommand, toClearReviewMessage, writeThreadExport } from './clear-review.js';
 import type { AgentProvider, AgentQuery, ProviderEvent, ProviderExchange } from './providers/types.js';
 import type { ProviderRuntimeContract } from './provider-contracts/registry.js';
 
@@ -182,6 +183,26 @@ export async function runPollLoop(config: PollLoopConfig): Promise<void> {
           content: JSON.stringify({ text: 'Session cleared.' }),
         });
         commandIds.push(msg.id);
+        continue;
+      }
+      // /clear-review: reset like /clear, then the instruction replaces the
+      // command text so the fresh session reviews the exported thread.
+      if ((msg.kind === 'chat' || msg.kind === 'chat-sdk') && !isSessionEcho(msg) && isClearReviewCommand(msg)) {
+        log('Clearing session for review (resetting continuation)');
+        const exportPath = writeThreadExport(new Date(), log);
+        continuation = undefined;
+        clearContinuation(config.providerName);
+        // The review reads the export; a backfill would only re-add context.
+        historyBackfillDone = true;
+        await writeMessageOut({
+          id: generateId(),
+          kind: 'chat',
+          platform_id: routing.platformId,
+          channel_type: routing.channelType,
+          thread_id: routing.threadId,
+          content: JSON.stringify({ text: 'Session cleared. Reviewing this thread and saving notes to memory.' }),
+        });
+        normalMessages.push(toClearReviewMessage(msg, exportPath));
         continue;
       }
       // isSessionEcho guard: a copied "/upload-trace" from another session is
