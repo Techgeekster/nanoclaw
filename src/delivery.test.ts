@@ -601,6 +601,35 @@ describe('deliverSessionMessages — task_log rows (one-door task delivery)', ()
   });
 });
 
+describe('deliverSessionMessages — task post label', () => {
+  it("prefixes a task session's text posts with the task name, and leaves the main session's alone", async () => {
+    await seedAgentAndChannel();
+    await createDestination({
+      agent_group_id: 'ag-1',
+      local_name: 'chat',
+      target_type: 'channel',
+      target_id: 'mg-1',
+      created_at: now(),
+    });
+    const { session: task } = await resolveTaskSession('ag-1', 'monitor-pr-292-b105');
+    const { session: main } = await resolveSession('ag-1', 'mg-1', null, 'shared');
+    insertOutbound('ag-1', task.id, 'task-post');
+    insertOutbound('ag-1', main.id, 'main-post');
+
+    const texts: string[] = [];
+    setDeliveryAdapter({
+      async deliver(_c, _p, _t, _k, content) {
+        texts.push((JSON.parse(content) as { text: string }).text);
+        return 'pm';
+      },
+    });
+    await deliverSessionMessages(task);
+    await deliverSessionMessages(main);
+
+    expect(texts).toEqual(['[monitor pr 292] hello', 'hello']);
+  });
+});
+
 describe('deliverSessionMessages — batch preview hooks', () => {
   it('hooks see the whole undelivered batch before row processing; a throwing hook never breaks delivery', async () => {
     await seedAgentAndChannel();

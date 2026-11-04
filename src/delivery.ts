@@ -32,6 +32,7 @@ import { mapConcurrent } from './concurrency.js';
 import { fanOutboundMessage } from './modules/cross-session-context/index.js';
 import { log } from './log.js';
 import { resolveTaskOrigin } from './task-origin-thread.js';
+import { labelTaskPost, taskPostLabel } from './task-post-label.js';
 import { normalizeOptions } from './channels/ask-question.js';
 import { clearOutbox, readOutboxFiles, withExistingMailboxSession } from './session-manager.js';
 import { pauseTypingRefreshAfterDelivery, setTypingAdapter } from './modules/typing/index.js';
@@ -557,9 +558,16 @@ async function deliverMessage(
       : undefined;
 
   // Agent-asked questions keep their own markup; host-built cards never come
-  // through here, so only they get a channel's card-text escape.
+  // through here, so only they get a channel's card-text escape. A task
+  // session's text posts carry the task's name, so they don't read as the
+  // agent's main conversation.
+  const taskLabel = taskPostLabel(session);
   const deliveredContent =
-    content.type === 'ask_question' ? JSON.stringify({ ...content, fromAgent: true }) : msg.content;
+    content.type === 'ask_question'
+      ? JSON.stringify({ ...content, fromAgent: true })
+      : taskLabel
+        ? JSON.stringify(labelTaskPost(content, taskLabel))
+        : msg.content;
   const platformMsgId = await deliveryAdapter.deliver(
     msg.channelType,
     msg.platformId,
