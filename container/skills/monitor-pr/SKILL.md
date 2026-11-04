@@ -25,6 +25,14 @@ Everything you write while monitoring a PR — review-thread replies, commit mes
 - **Admit mistakes.** If you find an earlier reply or status was wrong, correct it in the thread right away and tell the user.
 - When in doubt between a confident-sounding claim and a plain "I don't know / couldn't check", write the latter.
 
+## Messages to the user
+
+Keep every chat message about the PR very brief: a one-line status, not a report. The user reads these on their phone and only wants to know where things stand.
+
+Write more only when the user has to do something: a question only they can answer, a decision, an escalation from "Limits", or a blocker you can't fix. Even then, lead with what you need from them in the first line, give just enough context to answer, and stop.
+
+Brevity never overrides "Honesty". A short status must still be true.
+
 ## CI
 
 CI runs on every push to the PR; there is no label gate. Monitor the whole pipeline: `test` (CI), `gitleaks`, and `claude-review`. Semgrep and `npm audit` run after merge only (on `dev`/`main`), so they never appear on a PR and their absence is not a blocker. Don't hunt for them, and don't treat a missing check you can't find in the repo's PR workflows as a blocker.
@@ -58,7 +66,7 @@ Test the script with `bash -c '<script>'` first. Then tell the user, in one line
 Keep state in `/workspace/agent/monitor-pr/<owner>-<repo>-<N>.json`: `last_review_id`, `last_head_sha`, `rounds`, `started_at`.
 
 1. **Fetch** the PR state, head SHA, mergeability (`gh pr view <N> --json mergeable,mergeStateStatus,baseRefName`), CI checks (`gh pr checks`), reviews (`gh pr view --json reviews`) and inline comments (`gh api repos/<o>/<r>/pulls/<N>/comments`, plus issue comments). The Claude reviewer is the author whose login contains `claude` (typically `claude[bot]`). Ignore other reviewers unless the user asked otherwise.
-2. **Post a status update** to the thread, every run, short and factual — e.g. `PR #N · round 2 · CI: 3/4 passing · Claude review: waiting on review of abc1234 · 14 min in`. Include which of these states applies:
+2. **Post a status update** to the thread, every run: **one line, no more.** Use the format `PR #N · <state> · <at most a few words>`, e.g. `PR #N · Addressing · 3 comments, fixing` or `PR #N · Waiting · Claude review`. Don't list comments, files, commands, test output, or reasoning, and don't explain what you're about to do. The details belong in the GitHub replies and commit messages, not the chat. Go longer only when the user has to act or decide something (see "Messages to the user"). Pick the state from:
    - *Waiting* — pushed, Claude hasn't reviewed the current head yet. Do nothing else; do not poll in a loop inside the run.
    - *Addressing* — Claude posted new comments since `last_review_id`.
    - *Conflicted* — `mergeable` is `CONFLICTING` (or `mergeStateStatus` is `DIRTY`); say you're resolving it. `UNKNOWN` just means GitHub hasn't computed it yet — re-check next run.
@@ -76,7 +84,7 @@ Keep state in `/workspace/agent/monitor-pr/<owner>-<repo>-<N>.json`: `last_revie
    **Fix CI failures.** For every failed check (`gh pr checks`), pull the logs (`gh run view <run-id> --log-failed`), find the root cause, and fix it in the same round as review comments. Reproduce locally where you can. Treat flaky-looking failures with care: re-run once (`gh run rerun <run-id> --failed`) only if the log shows an infra/network error, otherwise fix the code. Never skip, disable, or weaken tests/checks to get green.
 6. **Verify, commit, push.** Run the repo's tests/typecheck/lint for what you touched, make one commit per round with a message naming what was addressed, **always committed as `tia.dillman+ruby@gmail.com` and no other email**: run `git -c user.email=tia.dillman+ruby@gmail.com commit ...` so author and committer email are both that address, whatever the repo or global git config says; if a commit was made with any other email, amend it before pushing, push, and update state (`last_review_id`, `last_head_sha`, `rounds += 1`). Then post the *Fixed* replies from step 3 with this commit's SHA. The bot re-reviews on push; the next run looks for it. Mention CI fixes in the commit message.
 7. **Finish** when the PR has no merge conflicts, the latest Claude review is on the current head SHA, it raised nothing new to address (or everything it raised is fixed/answered), and all CI checks have finished green (pending checks mean keep waiting), and the only thing still keeping the PR from merging, if anything, is a required human review:
-   - Post a final message pinging the user: PR link, number of rounds, what changed across rounds, anything you disagreed with and why, and that it's ready for their review (or, if a human approval is the sole remaining blocker, say so).
+   - Post a final message pinging the user, at most 3 short lines: the PR link and that it's ready for their review (or that a human approval is the only blocker left), the number of rounds, and a one-line summary of what changed. Mention a won't-fix only if the user would likely disagree with it, in one line each.
    - `ncl tasks cancel <task id>` (`ncl tasks list` to find it), and delete the state file.
 
 ## Limits and escalation
