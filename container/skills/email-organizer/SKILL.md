@@ -305,10 +305,25 @@ suggestion.
    connected service.
 7. For anything uncategorized, hold it (leave it in the scope folder) and
    collect it into a suggestion instead of guessing.
-8. Report back: which address and which folder you acted on, **the total
-   number of messages moved out of the scope folder**, the per-folder
-   breakdown behind that total, any new folders created, anything flagged
-   Needs Action, and your suggestions for the uncategorized leftovers.
+8. Report back with a **short, scannable summary** — the reader should see
+   at a glance what needs their attention. Use this layout, in this order:
+
+   1. **Header line:** address, folder acted on, and total messages moved
+      (e.g. `tia@example.com · Inbox · 42 moved`).
+   2. **Needs Action — always first, if any.** One line per item:
+      `sender — what's needed (deadline if any)`. No message IDs, no
+      quoted body text. Omit the section entirely when there are none.
+   3. **By folder.** One line per folder that received mail, with its
+      count and nothing else (`Finances 12`, `Purchases 8`). Sort by
+      count, largest first. Don't list individual messages here. Only
+      add a few words of detail for a folder when something in it is
+      unusual (e.g. a new folder created — mark it `(new)`).
+   4. **Suggestions for uncategorized leftovers**, if any: one line each,
+      sender + proposed folder. Omit when none.
+
+   Keep it terse: no preamble, no play-by-play of how the run went, no
+   restating the rules. If nothing needs action and there are no
+   suggestions, the header plus the by-folder lines is the whole report.
 9. **Chain to the sub-organizers for whichever of Jobs, Finances, and Pet
    Services you actually filed something into this run.** This skill only
    ever files the parent folder (rule per the Jobs/Finances/Pet services
@@ -528,7 +543,7 @@ offer to schedule it:
 ncl tasks create \
   --name "inbox organize" \
   --recurrence "0 7 * * *" \
-  --prompt "Run the email-organizer skill against the Inbox for [EMAIL ADDRESS]. Report back only if something is Needs Action or you have suggestions waiting; otherwise a one-line summary is enough."
+  --prompt "Run the email-organizer skill against the Inbox for [EMAIL ADDRESS]. Report back using the step 8 summary layout (Needs Action first, then a one-line-per-folder count); if nothing needs action and there are no suggestions, a one-line summary is enough."
 ```
 
 Naming the address in the task prompt itself is what satisfies rule 0 for a
