@@ -8,8 +8,8 @@ import { parseZonedToUtc } from '../../timezone.js';
 
 export const MAX_DAILY_FIRES = 4;
 
-/** Models a task may name with --model. Fable is deliberately not one of them. */
-export const TASK_MODELS = ['haiku', 'sonnet', 'opus'];
+/** Models a task may name with --model. */
+export const TASK_MODELS = ['haiku', 'sonnet', 'opus', 'fable'];
 
 const RECURRENCE_LIMIT_WARNING =
   'Warning: this task has not been scheduled. Frequent running tasks consume the ' +

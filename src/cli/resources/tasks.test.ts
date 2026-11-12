@@ -195,7 +195,7 @@ describe('tasks CLI resource', () => {
     expect(overridden.ok).toBe(true);
   });
 
-  it('stores a task model, updates it, and refuses anything else', async () => {
+  it('stores a task model, updates it, and accepts fable, refuses anything else', async () => {
     const created = await dispatch(
       {
         id: 'm1',
@@ -209,11 +209,21 @@ describe('tasks CLI resource', () => {
     const data = created.data as { series_id: string; model: string };
     expect(data.model).toBe('opus');
 
-    const banned = await dispatch(
+    const fable = await dispatch(
       {
         id: 'm2',
         command: 'tasks-create',
-        args: { prompt: 'x', name: 'nope', recurrence: '0 9 * * *', model: 'fable' },
+        args: { prompt: 'x', name: 'fabled', recurrence: '0 9 * * *', model: 'fable' },
+      },
+      agentCtx(),
+    );
+    expect(fable.ok).toBe(true);
+
+    const banned = await dispatch(
+      {
+        id: 'm2b',
+        command: 'tasks-create',
+        args: { prompt: 'x', name: 'nope', recurrence: '0 9 * * *', model: 'gpt-4' },
       },
       agentCtx(),
     );

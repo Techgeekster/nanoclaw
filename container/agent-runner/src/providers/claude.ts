@@ -115,9 +115,54 @@ class MessageStream {
   }
 }
 
+/**
+ * Fable is off by default for sub-agents, but allowed once the user has
+ * specifically named it in this session's messages. Set by query()/push().
+ */
+let userRequestedFable = false;
+
+/** Test seam: set whether the user has asked for Fable. */
+export function setUserRequestedFable(value: boolean): void {
+  userRequestedFable = value;
+}
+
+/**
+ * True when the agent's most recent message mentioned Fable — i.e. it asked the
+ * user whether a sub-agent may use it. Deliberately survives query() resets so
+ * a "yes" arriving as the next turn's prompt still counts.
+ */
+let agentAskedAboutFable = false;
+
+/** Test seam: set whether the agent's last message asked about Fable. */
+export function setAgentAskedAboutFable(value: boolean): void {
+  agentAskedAboutFable = value;
+}
+
+/** Called with each assistant text message. */
+export function noteAgentText(text: string): void {
+  agentAskedAboutFable = /fable/i.test(text);
+}
+
+const AFFIRMATIVE = /\b(yes|yep|yeah|yup|sure|ok|okay|approved?|go ahead|do it|please do|go for it)\b/i;
+const NEGATIVE = /\b(no|nope|nah|don'?t|do not|not|never|cancel|stop)\b/i;
+
+/**
+ * Approve Fable when the user names it, or when they answer an agent question
+ * about it with a plain yes. Any user message consumes the pending question.
+ */
+export function noteUserText(text: string): void {
+  if (/fable/i.test(text)) {
+    userRequestedFable = true;
+  } else if (agentAskedAboutFable && AFFIRMATIVE.test(text) && !NEGATIVE.test(text)) {
+    userRequestedFable = true;
+  }
+  agentAskedAboutFable = false;
+}
+
 /** Whether a tool call starts a sub-agent on a banned model (Agent, or its older name Task). */
 function isBannedSubagentCall(toolName: string, toolInput: Record<string, unknown> | undefined): boolean {
   if (toolName !== 'Agent' && toolName !== 'Task') return false;
+  if (userRequestedFable) return false;
   return typeof toolInput?.model === 'string' && /fable/i.test(toolInput.model);
 }
 
@@ -136,14 +181,14 @@ export const preToolUseHook: HookCallback = async (input) => {
       stopReason: `Tool '${toolName}' is not available in this environment — use the nanoclaw equivalent.`,
     } as unknown as ReturnType<HookCallback>;
   }
-  // Fable is banned for sub-agents. Deny rather than swap the model, so the
+  // Fable is banned for sub-agents unless the user asked for it. Deny rather than swap the model, so the
   // caller sees why and can re-issue the call on a model it actually chose.
   if (isBannedSubagentCall(toolName, i.tool_input)) {
     return {
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         permissionDecision: 'deny',
-        permissionDecisionReason: 'Fable is banned for sub-agents. Use "haiku", "sonnet" or "opus".',
+        permissionDecisionReason: 'Fable is not used for sub-agents without the user\'s approval. Ask the user whether this sub-agent may use Fable (mention "Fable" in the question); if they say yes, re-issue the call. Otherwise use "haiku", "sonnet" or "opus".',
       },
     };
   }
@@ -291,6 +336,8 @@ export class ClaudeProvider implements AgentProvider {
   query(input: QueryInput): AgentQuery {
     if (!this.memorySessionHook) throw new Error('Claude memory session hook was not registered');
     const stream = new MessageStream();
+    userRequestedFable = false;
+    noteUserText(input.prompt);
     stream.push(input.prompt);
 
     const instructions = input.systemContext?.instructions;
@@ -386,7 +433,10 @@ export class ClaudeProvider implements AgentProvider {
               .filter((block) => block.type === 'text' && block.text)
               .map((block) => block.text)
               .join('');
-            if (text) yield { type: 'text', text };
+            if (text) {
+              noteAgentText(text);
+              yield { type: 'text', text };
+            }
           }
         } else if (message.type === 'result') {
           // `result` text exists only on subtype:"success"; error subtypes
@@ -457,7 +507,10 @@ export class ClaudeProvider implements AgentProvider {
     }
 
     return {
-      push: (msg) => stream.push(msg),
+      push: (msg) => {
+        noteUserText(msg);
+        stream.push(msg);
+      },
       end: () => stream.end(),
       events: translateEvents(),
       abort: () => {

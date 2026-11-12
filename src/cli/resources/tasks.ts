@@ -531,7 +531,7 @@ registerResource({
         {
           name: 'model',
           type: 'string',
-          description: 'Model for this task: haiku, sonnet or opus. Omit to use the group model.',
+          description: 'Model for this task: haiku, sonnet, opus or fable. Omit to use the group model.',
         },
         {
           name: 'group',
@@ -592,7 +592,7 @@ registerResource({
         {
           name: 'model',
           type: 'string',
-          description: 'New model: haiku, sonnet or opus; "null"/"none" returns to the group model.',
+          description: 'New model: haiku, sonnet, opus or fable; "null"/"none" returns to the group model.',
         },
         {
           name: 'group',
