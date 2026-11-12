@@ -19,6 +19,11 @@ vi.mock('../../container-runner.js', () => ({
   killContainer: vi.fn(),
 }));
 
+vi.mock('../../modules/approvals/index.js', () => ({
+  registerApprovalHandler: vi.fn(),
+  requestApproval: vi.fn().mockResolvedValue(undefined),
+}));
+
 const TEST_DIR = '/tmp/nanoclaw-test-cli-tasks';
 
 import { initTestDb, closeDb, runMigrations, createAgentGroup } from '../../db/index.js';
@@ -33,6 +38,7 @@ import {
 import { initSessionFolder, sessionDir, withMailboxSession } from '../../session-manager.js';
 import { inboundDbPath, outboundDbPath } from '../../mailbox/sqlite/paths.js';
 import { dispatch } from '../dispatch.js';
+import { requestApproval } from '../../modules/approvals/index.js';
 import { formatTasksTable } from '../format-tasks.js';
 import type { CallerContext } from '../frame.js';
 import { getAgentMailbox } from '../../mailbox/index.js';
@@ -195,7 +201,7 @@ describe('tasks CLI resource', () => {
     expect(overridden.ok).toBe(true);
   });
 
-  it('stores a task model, updates it, and accepts fable, refuses anything else', async () => {
+  it('stores a task model, updates it, and holds fable for approval, refuses anything else', async () => {
     const created = await dispatch(
       {
         id: 'm1',
@@ -209,6 +215,8 @@ describe('tasks CLI resource', () => {
     const data = created.data as { series_id: string; model: string };
     expect(data.model).toBe('opus');
 
+    // An agent asking for Fable is held for approval — nothing is created yet.
+    vi.mocked(requestApproval).mockClear();
     const fable = await dispatch(
       {
         id: 'm2',
@@ -217,7 +225,29 @@ describe('tasks CLI resource', () => {
       },
       agentCtx(),
     );
-    expect(fable.ok).toBe(true);
+    expect(fable.ok).toBe(false);
+    if (!fable.ok) expect(fable.error.code).toBe('approval-pending');
+    expect(requestApproval).toHaveBeenCalledTimes(1);
+
+    const fableUpdate = await dispatch(
+      { id: 'm2u', command: 'tasks-update', args: { id: data.series_id, model: 'fable' } },
+      agentCtx(),
+    );
+    expect(fableUpdate.ok).toBe(false);
+    if (!fableUpdate.ok) expect(fableUpdate.error.code).toBe('approval-pending');
+    expect(requestApproval).toHaveBeenCalledTimes(2);
+
+    // The operator on the host is not held.
+    const hostFable = await dispatch(
+      {
+        id: 'm2h',
+        command: 'tasks-create',
+        args: { group: 'ag-1', prompt: 'x', name: 'host-fabled', recurrence: '0 9 * * *', model: 'fable' },
+      },
+      { caller: 'host' },
+    );
+    expect(hostFable.ok).toBe(true);
+    expect(requestApproval).toHaveBeenCalledTimes(2);
 
     const banned = await dispatch(
       {

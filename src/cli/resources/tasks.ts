@@ -139,6 +139,14 @@ function taskId(args: Record<string, unknown>): string {
   return id;
 }
 
+/** Fable is the costliest model: an agent may only put a task on it with human approval. */
+function holdForFable(args: Record<string, unknown>): string | null {
+  const model = args.model;
+  return typeof model === 'string' && /fable/i.test(model)
+    ? 'running a task on Fable requires explicit approval'
+    : null;
+}
+
 async function createTask(args: Record<string, unknown>, ctx: CallerContext) {
   const group = groupArg(args, ctx);
   if (!group) throw new Error('--group is required');
@@ -481,6 +489,7 @@ registerResource({
     },
     create: {
       access: 'open',
+      holdWhen: holdForFable,
       description:
         `Create a scheduled task (recurring or one-shot) in the agent group system session.\n\n` +
         `Requires --prompt plus EITHER --recurrence (recurring; first run derived from the cron grid) OR --process-after (one-shot, ISO 8601 or naive local). Always pass --name for a readable id.\n\n` +
@@ -531,7 +540,8 @@ registerResource({
         {
           name: 'model',
           type: 'string',
-          description: 'Model for this task: haiku, sonnet, opus or fable. Omit to use the group model.',
+          description:
+            'Model for this task: haiku, sonnet, opus or fable (fable needs user approval when an agent asks). Omit to use the group model.',
         },
         {
           name: 'group',
@@ -576,6 +586,7 @@ registerResource({
     },
     update: {
       access: 'open',
+      holdWhen: holdForFable,
       description: 'Update a live task by series id.',
       args: [
         { name: 'id', type: 'string', description: 'Task series id.', required: true },

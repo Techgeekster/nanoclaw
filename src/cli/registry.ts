@@ -41,6 +41,13 @@ export type CommandDef<TArgs = unknown, TData = unknown> = {
    */
   hostOnly?: boolean;
   /**
+   * Argument-dependent approval: returns a reason when THESE args need admin
+   * approval from an agent caller, null when they don't. Lets an `open`
+   * command hold only its sensitive variants (e.g. `--model fable`). Host
+   * callers are never held. Approved replays carry a `cli_command` grant.
+   */
+  holdWhen?: (args: Record<string, unknown>) => string | null;
+  /**
    * Dotted guard-catalog action name (e.g. `roles.grant`,
    * `groups.config.add-mcp-server`). Set by registerResource from the
    * resource + verb; commands registered directly (help) fall back to

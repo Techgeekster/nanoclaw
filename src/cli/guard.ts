@@ -32,7 +32,7 @@ export function commandGuardAction(cmd: Pick<CommandDef, 'name' | 'action'>): st
 export function commandGuardSpec(cmd: CommandDef): GuardedActionSpec {
   return {
     action: commandGuardAction(cmd),
-    grantActionName: cmd.access === 'approval' ? 'cli_command' : undefined,
+    grantActionName: cmd.access === 'approval' || cmd.holdWhen ? 'cli_command' : undefined,
     // Bind a cli_command grant to the exact command it was approved for.
     grantCoversRequest: (grant) => {
       try {
@@ -114,6 +114,9 @@ async function commandDecide(cmd: CommandDef, input: GuardInput) {
   if (cmd.access === 'approval') {
     return HOLD(`agent-initiated "${cmd.name}" requires admin approval`);
   }
+
+  const heldFor = cmd.holdWhen?.(args);
+  if (heldFor) return HOLD(heldFor);
 
   return ALLOW('open command');
 }
