@@ -86,12 +86,22 @@ Keep state in `/workspace/agent/monitor-pr/<owner>-<repo>-<N>.json`: `last_revie
 7. **Finish** when the PR has no merge conflicts, the latest Claude review is on the current head SHA, it raised nothing new to address (or everything it raised is fixed/answered), and all CI checks have finished green (pending checks mean keep waiting), and the only thing still keeping the PR from merging, if anything, is a required human review:
    - Post a final message pinging the user, at most 3 short lines: the PR link and that it's ready for their review (or that a human approval is the only blocker left), the number of rounds, and a one-line summary of what changed. Mention a won't-fix only if the user would likely disagree with it, in one line each.
    - `ncl tasks cancel <task id>` (`ncl tasks list` to find it), and delete the state file.
+   - Free the disk: remove the checkout per "Clean up the checkout" below. A PR that is still open and only waiting on a human review still has its checkout removed here, since the branch is pushed and can be re-cloned.
+
+## Clean up the checkout
+
+Checkouts are 1 GB or more each (dependencies included) and nothing else removes them, so every exit path above (finished, merged, closed, escalated to the user) ends with this. Do it only when the user is no longer waiting on you for that checkout.
+
+1. In the checkout: `git status --porcelain` must be empty and `git log @{u}..` must show no unpushed commits. If either shows anything, do **not** delete: push it if it belongs on the PR, otherwise tell the user in one line what is left and leave the directory.
+2. Stop anything still running from it (dev server, watchers): `pkill -f "<path>"`.
+3. Remove it: `git worktree remove --force <path>` if it is a worktree, else `rm -rf <path>`. Only ever remove the exact path you were given for this PR, never a parent directory such as `clones/`, `work/` or `monitor-checkouts/`.
+4. Remove this PR's scratch under `/workspace/agent/monitor-pr/` and any `/workspace/agent/monitor-checkouts/` entry for it.
 
 ## Limits and escalation
 
 - Stop and ping the user (and cancel the task) rather than looping if: 5 rounds pass without a clean review, the same comment recurs after you've fixed it twice, a fix would exceed the scope of the PR, a merge conflict has both sides changing the same logic so that neither can be kept without losing behavior, the same CI check fails after two fix attempts, CI fails for reasons outside your change (e.g. broken on the base branch), or you can't push (auth/permissions/branch protection).
 - If no Claude review appears within 30 minutes of a push, say so in the status update and ping the user once; the bot may not be configured on this repo.
-- If the PR is merged or closed, post a final line and cancel the task.
+- If the PR is merged or closed, post a final line, cancel the task, delete the state file and clean up the checkout (below).
 - Never lie or overstate — see "Honesty". This applies to every reply, status, commit message, and ping.
 - Never merge the PR, force-push, or bypass checks. Merging is the user's call.
 - Never resolve review threads on your own; only do so if the user has told you that you can.
