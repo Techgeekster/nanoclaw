@@ -1,0 +1,323 @@
+# Onboarding: Tia's NanoClaw fork
+
+Welcome. This document is for a developer (or a Claude session) who is new to this fork and needs to understand it before changing or updating anything. It explains what NanoClaw is, how this particular install is set up, how work flows through it, every way it differs from upstream and **why**, and the rules and gotchas learned the hard way.
+
+- **Fork:** `Techgeekster/nanoclaw` (public). **Upstream:** `nanocoai/nanoclaw`.
+- **Last reviewed:** 2026-12-03. At that point the fork had 60 commits of its own and was 174 commits behind upstream.
+- **Keep this file current.** `CLAUDE.md` tells every Claude session to update it whenever a fork customization changes or NanoClaw is updated. If you change something here, update the relevant section in the same change.
+
+> This repo is public. Don't put secrets, personal details, or private repo contents in this file.
+
+---
+
+## Contents
+
+1. [NanoClaw in five minutes](#1-nanoclaw-in-five-minutes)
+2. [This install at a glance](#2-this-install-at-a-glance)
+3. [The agents](#3-the-agents)
+4. [How work flows](#4-how-work-flows)
+5. [Where things live](#5-where-things-live)
+6. [Day-to-day operations](#6-day-to-day-operations)
+7. [Configuration that is not in git](#7-configuration-that-is-not-in-git)
+8. [Code changes in this fork](#8-code-changes-in-this-fork)
+9. [Updating NanoClaw](#9-updating-nanoclaw)
+10. [House rules](#10-house-rules)
+11. [Gotchas and lessons learned](#11-gotchas-and-lessons-learned)
+12. [Glossary](#12-glossary)
+
+---
+
+## 1. NanoClaw in five minutes
+
+NanoClaw is a personal AI assistant platform. One **host** process (Node, run as a systemd service) connects to chat platforms and runs AI **agents**, each inside its own Docker **container**.
+
+The path of a message:
+
+1. Someone writes in a Discord channel. A **channel adapter** on the host receives it.
+2. The **router** works out which **agent group** that channel is wired to, and which **session** (one per thread) should handle it.
+3. The host writes the message into that session's `inbound.db` (SQLite) and wakes the session's container, starting one if needed.
+4. Inside the container, the **agent-runner** (Bun) reads the message, runs Claude (via the Claude Agent SDK, i.e. Claude Code), and writes replies to `outbound.db`.
+5. The host polls `outbound.db` and delivers the replies back through the adapter.
+
+Key ideas:
+- **Everything is a message.** Host and container talk only through those two SQLite files. There is no other IPC.
+- **The central DB** (`data/v2.db`) holds users, roles, agent groups, channel wiring, scheduled tasks, container configs and approvals.
+- **`ncl`** is the admin CLI for the central DB: `ncl groups list`, `ncl tasks list`, `ncl sessions list`, and so on. Agents can use a scoped version from inside their containers.
+- **Secrets never reach agents.** A **credential gateway** (OneCLI here) injects API keys into outgoing requests at the network boundary.
+- **Skills** extend things. `.claude/skills/` holds operator skills (for Claude Code on the host, e.g. `/update-nanoclaw`, `/debug`). `container/skills/` holds skills mounted into every agent.
+
+For depth, read `CLAUDE.md` (the project's developer guide), then `docs/architecture.md`. `docs/` has a document for nearly every subsystem.
+
+---
+
+## 2. This install at a glance
+
+| | |
+|---|---|
+| Host | Linux (WSL2), checkout at `~/Code/nanoclaw-v2` |
+| Service | systemd user unit `nanoclaw-v2-a69ebab7` (container names start with `ncl-a69ebab7-`) |
+| Channels | **Discord only**, with **three bots**: a main bot plus `ha` and `robert` (`DISCORD_INSTANCES=ha,robert`) |
+| Credential gateway | OneCLI (`NANOCLAW_GATEWAY_PROVIDER=onecli`), running as the `onecli` and `onecli-postgres-1` containers |
+| Agent provider | Claude (`DEFAULT_AGENT_PROVIDER=claude`); default model `claude-sonnet-5` unless a group overrides it |
+| Agent image | Built locally with `./container/build.sh` (`NANOCLAW_HARDENED_IMAGE=false`) |
+| Timezone | `America/Denver` |
+| Extra containers | `ha-ws-bridge` (the Home Assistant bridge, see the `add-ha-bridge` skill) |
+
+**Important for a fresh clone:** `groups/`, `data/` and `.env` are all gitignored. Cloning this repo gives you the code and skills but **none** of the agents, their memory and instructions, the database, or the settings. Those exist only on the machine running the install (and in the Google Drive backups made by the `drive-backup` tasks).
+
+---
+
+## 3. The agents
+
+| Agent | Folder | Model | Discord bot | Role |
+|---|---|---|---|---|
+| **Ruby** | `groups/dm-with-tia` | Opus | main | The main assistant and **orchestrator**: Tia's DM, several project channels, the PawSavvy software project (planning, dispatching worker tasks, monitoring PRs), research and daily briefings. Has global `ncl` access. |
+| **Home Assistant Manager** | `groups/home-assistant-manager` | Sonnet | `ha` | Looks after the home's Home Assistant install, with nightly update checks and maintenance tasks |
+| **Robert** | `groups/robert` | Sonnet | `robert` | Email organizer for two mailboxes; replies when a message contains "organize", plus daily organize runs |
+
+Each agent's personality and standing instructions are in its folder (`CLAUDE.md`, `instructions.prepend.md`, `memory/`). Its container config (model, MCP servers, mounts, packages) is in the central DB; see it with `ncl groups config get --id <group-id>`.
+
+### Scheduled tasks (as of 2026-12-03)
+
+See them with `ncl tasks list`. Tasks are stored in the central DB, not in git.
+
+| Agent | Tasks |
+|---|---|
+| Ruby | daily AI news briefing (Sonnet), two daily learning lessons (Sonnet), weekly PawSavvy competitor watch and review, weekly checkout sweep (cleans up old git worktrees), weekly OAuth re-auth reminder, nightly Drive backup of the groups folder. Plus one-off worker and watcher tasks for PawSavvy work, created and removed as needed. |
+| Home Assistant Manager | nightly HA update, weekly Jellyfin session cleanup, nightly workspace backup |
+| Robert | two daily email-organize runs, nightly workspace backup |
+
+---
+
+## 4. How work flows
+
+### Ruby is persistent; heavy work runs as tasks
+Ruby's main conversations stay small. Anything large (writing code, reviews, research) is handed to a **task** (a separate short-lived session with its own container) or a **sub-agent**. The task does the work, posts a one-line result, and exits. This keeps Ruby's context from filling up and lets cheaper models do the bulk of the work. Background: `CONTEXT_MANAGEMENT.md`.
+
+- **Task templates** in `groups/dm-with-tia/templates/` are reusable briefs for each kind of job: `code-task`, `code-review-task`, `unit-test-task`, `e2e-test-task`, `design-task`, `prd-task`, `hld-task`, `research-task`, `checkout-sweep-task`, and others. Workers are told to follow them.
+- **Task posts land in the thread the work started in** and are prefixed with the task's name, e.g. `[monitor pr 292] CI green`. Both behaviours are fork changes (see section 8).
+
+### Model and cost policy
+- **Ruby** runs on Opus because orchestration needs judgment.
+- **Sub-agents** default to Sonnet. An agent can name a different model for a sub-agent.
+- **Tasks** can choose `--model haiku|sonnet|opus`. Watchers and backups use Haiku, research and briefings use Sonnet.
+- **Fable** (the most expensive model) is blocked for sub-agents and tasks unless Tia approves it.
+- **rtk** shrinks command output before agents read it (section 7).
+- **Autocompact at 400k tokens**, so long sessions don't keep losing detail (section 7).
+
+### The PawSavvy software workflow
+PawSavvy is a separate private app repo that Ruby's workers build. The repo itself is not described here. The NanoClaw side looks like this:
+- Ruby keeps checkouts under `groups/dm-with-tia/repos/` and gives each worker its own git worktree under `groups/dm-with-tia/clones/`.
+- A worker runs all the local gates (lint, typecheck, unit and e2e tests) and pushes **once**, when everything passes, to save CI minutes.
+- The **`monitor-pr`** skill watches the PR's CI and bot reviews, fixes problems in batches, and removes its checkout when done.
+- **`ncl test-envs`** gives workers a disposable local Supabase stack to test against, without the container ever touching Docker.
+- **Frontend changes** need screenshots (desktop light and dark, tablet, mobile dark) with zero console errors (`frontend-engineer` skill).
+
+---
+
+## 5. Where things live
+
+| Path | What | In git? |
+|---|---|---|
+| `src/` | Host code (Node/TypeScript) | yes |
+| `container/agent-runner/` | Code that runs inside agent containers (Bun) | yes |
+| `container/skills/` | Skills mounted into every agent | yes |
+| `.claude/skills/` | Operator skills for Claude Code on the host | yes |
+| `docs/` | Architecture and subsystem docs | yes |
+| `groups/<folder>/` | Each agent's instructions, memory, templates, tasks, checkouts | **no** |
+| `data/v2.db` | Central database | **no** |
+| `data/v2-sessions/<group-id>/` | Per-session DBs, plus `.claude-shared/settings.json` (Claude Code settings for that agent) | **no** |
+| `.env` | Install settings and Discord tokens | **no** |
+| `~/.config/nanoclaw/mount-allowlist.json` | Host folders agents may mount | **no** |
+| `~/.local/share/nanoclaw-tools/rtk/` | The rtk binary | **no** |
+| `logs/` | Host and setup logs | **no** |
+
+---
+
+## 6. Day-to-day operations
+
+```bash
+# Service
+systemctl --user status|restart nanoclaw-v2-a69ebab7
+
+# Logs: errors first, then the full routing log
+tail -f logs/nanoclaw.error.log
+tail -f logs/nanoclaw.log
+
+# What's running
+docker ps                     # one ncl-a69ebab7-sess-* container per active session
+ncl sessions list
+ncl tasks list
+ncl groups list
+
+# Central DB queries (use this, not the sqlite3 CLI)
+pnpm exec tsx scripts/q.ts data/v2.db "select id, folder from agent_groups"
+
+# Development
+pnpm run build && pnpm test                     # host
+cd container/agent-runner && bun test           # agent-runner
+./container/build.sh                            # rebuild the agent image
+```
+
+- **Restarting an agent** (`ncl groups restart --id <id>`) kills its running sessions mid-work, including PawSavvy workers. Check `docker ps` and ask first. Most config changes take effect on a container's next start anyway.
+- **Container logs disappear** when a container exits. To see what an agent did, look in its session DBs (`messages_in` / `messages_out`) or its conversation exports in `groups/<folder>/conversations/`.
+- The `/debug` skill walks through common container problems.
+
+---
+
+## 7. Configuration that is not in git
+
+These are the easiest things to lose. If you rebuild the install, recreate them.
+
+### `.env` choices
+
+| Setting | Value | Why |
+|---|---|---|
+| `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | `400000` | Agents compact their context at 400k tokens instead of 140k, so long PawSavvy sessions keep more detail. Applies to all models; one with a smaller context window compacts at its own limit. The host passes it into every container at spawn. (2026-12-03) |
+| `NANOCLAW_CROSS_SESSION_ECHO` | `off` | By default NanoClaw copies each thread's messages into the agent's other sessions. Off means each thread sees only itself: no cross-thread confusion, fewer tokens. |
+| `DISCORD_INSTANCES` + `DISCORD_*_HA` / `DISCORD_*_ROBERT` | `ha,robert` + secrets | The two extra Discord bots |
+| `NANOCLAW_TESTENV_PORT_BASE` | `56000` | Port range for `ncl test-envs` Supabase stacks |
+| `NANOCLAW_DEFAULT_MODEL` | `claude-sonnet-5` | Model for any group that doesn't set one |
+
+### rtk: compressed command output for agents (2026-12-03)
+
+**What it is.** [rtk](https://github.com/rtk-ai/rtk) sits in front of every Bash command an agent runs and shrinks the output before the model reads it. For example, a 300-line `npm test` log becomes the failures and a summary, and `git status` becomes a compact list. rtk is a plain program, not an AI, so it costs nothing to run.
+
+**Why we use it.** Industry practice (DoorDash reported a 98% cut in search-grounding costs this way) is to do the cheap fetching and filtering *without* an LLM and give the model only the distilled result. For this install, most tokens go on command output from PawSavvy workers running builds, tests and git. rtk claims 60–90% less command output. A check of the real savings is scheduled for 2026-12-05.
+
+**How it's wired** (all three agents):
+1. **Binary:** the open-source `rtk-oss` build, v1.2.1, static Linux, checksum-verified, at `~/.local/share/nanoclaw-tools/rtk/rtk`. Its telemetry is off by default. The version is pinned and was at least 3 days old when installed, matching the project's supply-chain rule for npm packages.
+2. **Allowlist:** `~/.config/nanoclaw/mount-allowlist.json` allows only that folder, read-only.
+3. **Mount:** each group's container config mounts it at `/workspace/extra/rtk` (`ncl groups config add-mount … --container rtk --ro`). NanoClaw only allows extra mounts under `/workspace/extra/`.
+4. **Settings:** each group's `data/v2-sessions/<group-id>/.claude-shared/settings.json` has two additions:
+   - `/workspace/extra/rtk` at the front of `env.PATH`. The hook rewrites `git status` into `rtk git status`, so `rtk` must be found by name.
+   - A `PreToolUse` hook on Bash: `test -x /workspace/extra/rtk/rtk && exec /workspace/extra/rtk/rtk hook claude; exit 0`. If the binary is missing, the hook does nothing and commands run normally.
+
+**Maintenance.** The full procedure is in `.claude/skills/add-rtk/SKILL.md`, and removal is in `REMOVE.md`. If the agent image's default PATH ever changes, update the PATH line in each `settings.json`. Savings are shown by `rtk gain`.
+
+### Other runtime state
+- **Task models:** each task's model is stored on the task in the central DB.
+- **Container configs** (model, MCP servers, mounts, packages per agent) are in the central DB.
+- **Upgrade marker** `data/upgrade-state.json`: see section 9.
+
+---
+
+## 8. Code changes in this fork
+
+Each entry gives the commit(s) and the reason. Run `git log upstream/main..main` for the full list.
+
+### Discord
+- **Multiple bots in one install** (`bc5d88a1`, `b14a99b2`, `5cc0aec7`, module `src/channels/discord-instances.ts`). *Why:* each agent has its own bot identity. It's a separate module because `/update-nanoclaw` overwrites `src/channels/discord.ts` from upstream byte-for-byte; edits there get wiped (this happened twice).
+- **Agents rename their threads** (`40e486e9`, `9faefaa9`). Adds a `rename_thread` tool and an automatic reminder on brand-new threads. *Why:* Discord's adapter names every new thread "Thread &lt;timestamp&gt;", and agents forgot to rename without the reminder.
+- **Image attachments fixed** (`bd35500d`) and an adapter patch (`3356567e`). *Why:* images sent in Discord never reached the agent, and nothing reported an error.
+- **👀 reaction on every message an agent picks up** (`65148768`). *Why:* the sender can see a message was received even while the agent is busy.
+
+### Scheduled tasks
+- **Task posts stay in the originating thread** (`7b0e939e`, `9c0d4151`). The host follows the chain of task creators back to the original conversation. *Why:* PR monitors and workers were posting into the main channel.
+- **Task posts are labelled with the task name** (`ad7ee692`). *Why:* they used the same bot name as the agent and looked like the agent talking.
+- **Per-task model** with `--model` (`57dd8631`). *Why:* cheap jobs shouldn't run on the group's (Opus) model.
+
+### Models and approvals
+- **Sub-agents default to Sonnet**, and an agent can choose a sub-agent's model (`59644229`, `7f465036`).
+- **Fable needs approval** for sub-agents and tasks (`be9747cc`, `587324f0`). An agent asking for it triggers an approval card.
+- **Agents can request their own model or provider change** with admin approval (`afc9e05a`), the same flow as `install_packages`.
+
+### Reliability
+- **24-hour idle limit for chat-thread sessions** instead of 30 minutes (`1dafc0af`). *Why:* sessions waiting on CI, a PR or a human were being killed.
+- **Compaction handling** (`7f465036`, `a3df466b`): messages that arrive during auto-compaction get answered, a fresh session gets recent history backfilled, and the user sees a notice while compaction runs.
+- **A deleted transcript starts a fresh session** (`b329d78f`) instead of failing with "No conversation found" and dropping the message.
+- **OneCLI CA-directory fix** (`4692664c`). *Why:* a Docker race could create a directory where a certificate file belongs and block every container from starting.
+- **Host tests ignore the real `.env`** (`18b4294d`). *Why:* local settings were changing test results.
+
+### Session tools
+- **`/clear-review`** (`2c51d4dc`): like `/clear`, but first exports the thread and has the fresh session save a handoff note, so nothing important is forgotten.
+- **`fix-agent-memory`** operator skill (`fc899c72`): repairs an agent whose memory files outgrew its context (symptom: endless "autocompact thrashing").
+
+### Test environments
+- **`ncl test-envs`** (`6008c4ef`): the host runs disposable local Supabase stacks (at most 3, with a time limit) and gives the agent connection details. *Why:* agents need a real backend, and giving a container the Docker socket would mean root on the host.
+
+### Skills added or changed
+| Skill | Where | What / why |
+|---|---|---|
+| `monitor-pr` | container | Watches a PR's whole CI pipeline and bot reviews, fixes issues, posts one-line updates, never resolves review threads unless told to, deletes its checkout when done |
+| `supabase-access` | container | How agents reach the app's Supabase (dev by default; secrets looked up by name, never printed) |
+| `test-envs` | container | How agents use `ncl test-envs` |
+| `clear-review` | container | The fresh-session half of `/clear-review` |
+| `email-organizer`, `finance-organizer`, `jobs-organizer`, `pet-services-organizer`, `drive-backup` | container | Personal organizer workflows and Google Drive backups |
+| `frontend-engineer` (changed) | container | Stricter visual verification: zero console errors and warnings; desktop light/dark, tablet and mobile-dark screenshots |
+| `add-ha-bridge` | operator | Lets agents run Home Assistant websocket-only commands (registry, repairs, dashboards) through OneCLI |
+| `add-rtk` (fixed) | operator | rtk setup (section 7); upstream's version mounted to a path NanoClaw rejects |
+| `fix-agent-memory` | operator | See "Session tools" |
+| `supabase`, `supabase-postgres-best-practices` | operator | Supabase reference skills |
+
+### Docs and instruction files
+- `CLAUDE.md` (top): the **permission rule**, the **keep-this-file-current rule**, and the **commit email rule** (section 10).
+- `CONTEXT_MANAGEMENT.md`: the persistent-Ruby plus short-lived-tasks design.
+
+---
+
+## 9. Updating NanoClaw
+
+Always use **`/update-nanoclaw`** in Claude Code. It's built for customized forks: it updates in a separate checkout, snapshots the database, runs migrations, restarts the service, checks health, and rolls back if something fails. Don't `git pull` or `git merge upstream` by hand.
+
+**Before:** read this file. Expect conflicts around the areas in section 8, Discord especially.
+
+**After, check:**
+1. **All three Discord bots** come online and answer in their own channels. Skill refreshes have dropped multi-bot support before.
+2. **`.env`** still has the section 7 settings, especially `CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000` and `NANOCLAW_CROSS_SESSION_ECHO=off`.
+3. **rtk is still wired** for each group:
+   ```bash
+   ncl groups config get --id <group-id>                       # rtk mount present
+   jq '.env.PATH, .hooks.PreToolUse' data/v2-sessions/<group-id>/.claude-shared/settings.json
+   ```
+4. **Upstream may now ship something this fork added** (per-task models, idle limits, Discord fixes, …). If so, prefer upstream's version, drop ours, and update section 8.
+5. **Re-stamp the upgrade marker** if you committed anything (see section 11).
+6. **Update this file:** the "Last reviewed" line, and anything that changed.
+
+---
+
+## 10. House rules
+
+These apply to humans and to every Claude session or agent working on this fork.
+
+- **No action without explicit permission.** Never merge, push, deploy, delete, overwrite, or change settings or permissions unless Tia said to do *that specific thing*. A question ("why can't I merge?") is not permission, and permission for one action doesn't carry over to the next. *Why:* on 2026-10-19 a PR was admin-merged after Tia only asked why she couldn't merge.
+- **Every commit uses the email `tia.dillman+ruby@gmail.com`:** `git -c user.email=tia.dillman+ruby@gmail.com commit …`.
+- **Agents always acknowledge.** Every message to an agent gets an immediate short reply, even just "On it." Silence is treated as a failure. Progress updates are one line.
+- **Reply only where the request came from.** Agents have many similar-looking destination names, and a wrong suffix posts into the wrong channel.
+- **Supply chain:** pnpm only installs package versions at least 3 days old. Don't bypass `minimumReleaseAge` or add `onlyBuiltDependencies` entries without approval. Apply the same caution to binaries like rtk.
+- **Keep this file current** (top of `CLAUDE.md`).
+
+---
+
+## 11. Gotchas and lessons learned
+
+- **The upgrade marker.** After **any** commit or checkout change on the live checkout, run `pnpm exec tsx scripts/upgrade-state.ts set`. If `data/upgrade-state.json` doesn't match the current commit, the host refuses to start on its next restart, and systemd keeps restarting it (a crash loop). Nothing looks wrong until that restart. See `docs/upgrade-recovery.md`.
+- **Restarts kill work.** `ncl groups restart` and stopping containers end running sessions, PawSavvy workers included. Most changes (mounts, settings, `.env`) apply on a container's next start anyway, so prefer to wait.
+- **Long commands must run in the foreground.** A worker that starts a long build or test in the background and ends its turn to wait is killed by the host's heartbeat limit, and its work is lost. Worker briefs must say so.
+- **Pausing a task doesn't stop a run already in progress.** To really stop one, delete the task and check its session.
+- **Task posts and threads.** A task only posts into a thread if the conversation that created it was in that thread. Start a thread first if you want updates there.
+- **Monitor tasks can outlive their PR.** Look for stale `monitor-pr` tasks after merges.
+- **Agent memory can outgrow the context window**, so the agent compacts endlessly and fails. Use the `fix-agent-memory` skill.
+- **Docker build cache** keeps stale files even with `--no-cache`. Prune the builder for a truly clean image build.
+- **Registry-owned files get overwritten on update.** Channel adapters such as `src/channels/discord.ts` are replaced from upstream by `/update-nanoclaw`. Put customizations in separate modules.
+- **The fork's "Registry skills" CI check fails permanently** because the Discord adapter is committed on the fork. It's harmless.
+
+---
+
+## 12. Glossary
+
+| Term | Meaning |
+|---|---|
+| **Agent group** | One agent: its personality, memory, workspace and container config (`groups/<folder>/`) |
+| **Messaging group** | One chat/channel on one platform |
+| **Wiring** | The link between a messaging group and an agent group: when the agent responds (mention, pattern, every message) and who may talk to it |
+| **Session** | One conversation (usually one Discord thread) with its own container and pair of session DBs |
+| **Task** | A scheduled or one-off prompt that runs in its own session; can choose its own model |
+| **Sub-agent** | A helper Claude spawns inside a session for a focused job; reports back a summary |
+| **Destination** | A named place an agent can send messages (a channel, a DM, another agent) |
+| **ncl** | NanoClaw's admin CLI |
+| **OneCLI** | The credential gateway that injects secrets into agents' outgoing requests |
+| **Operator skill / container skill** | Skill for Claude Code on the host / skill loaded inside agent containers |
+| **Autocompact** | Claude Code summarizing older context when a session's context gets large |
+| **rtk** | The command-output compressor described in section 7 |
+| **Upgrade marker** | `data/upgrade-state.json`; must match the checked-out commit or the host won't start |

@@ -2,6 +2,15 @@
 
 Never merge, push, deploy, delete, overwrite, change settings/permissions, bypass protections, or post to external services unless the user has explicitly told you to do that specific thing. Questions ("why can't I merge?") and frustration are NOT permission. Diagnose, explain, offer, and wait for a clear yes. Read-only inspection is fine. (Violated 2026-10-19: a PR was admin-merged after a question; the user was rightly furious.) This applies to every agent and subagent working in this repo.
 
+# 📘 FORK CHANGES ARE DOCUMENTED IN `FORK-README.md`
+
+This is Tia's customized fork. [FORK-README.md](FORK-README.md) lists every fork change and the reason for it, including settings outside git (`.env`, mount allowlist, per-group `settings.json` hooks, task models). Keep it current:
+
+- **When you update NanoClaw** (`/update-nanoclaw`, merge, rebase): read it first, follow its after-update checklist, and afterwards update it: drop entries upstream now ships, note anything the update changed, and update the "Last reviewed" line.
+- **When you add, change or remove a fork customization** (a commit on this fork, a new skill, or a change to `.env`, mounts, group settings or task config): add or update its entry, saying what it is and *why*, in the same change.
+
+Show Tia the FORK-README diff along with the rest of the change; committing it follows the permission rule above.
+
 ---
 
 # ⚠️ STOP — READ THIS FIRST IF YOU ARE CLAUDE ⚠️
