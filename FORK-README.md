@@ -3,7 +3,7 @@
 Welcome. This document is for a developer (or a Claude session) who is new to this fork and needs to understand it before changing or updating anything. It explains what NanoClaw is, how this particular install is set up, how work flows through it, every way it differs from upstream and **why**, and the rules and gotchas learned the hard way.
 
 - **Fork:** `Techgeekster/nanoclaw` (public). **Upstream:** `nanocoai/nanoclaw`.
-- **Last reviewed:** 2026-12-03. At that point the fork had 60 commits of its own and was 174 commits behind upstream.
+- **Last reviewed:** 2026-12-04, right after updating to upstream release v2026.11.0. At that point the fork had 78 commits on top of that release.
 - **Keep this file current.** `CLAUDE.md` tells every Claude session to update it whenever a fork customization changes or NanoClaw is updated. If you change something here, update the relevant section in the same change.
 
 > This repo is public. Don't put secrets, personal details, or private repo contents in this file.
@@ -259,6 +259,7 @@ These are the easiest things to lose. If you rebuild the install, recreate them.
 - **Task models:** each task's model is stored on the task in the central DB.
 - **Container configs** (model, MCP servers, mounts, packages per agent) are in the central DB.
 - **Upgrade marker** `data/upgrade-state.json`: see section 9.
+- **OneCLI database password** in `~/.onecli/.env` (`POSTGRES_PASSWORD`, set 2026-12-04 by `.claude/skills/add-onecli/scripts/postgres-password.ts`). OneCLI's database used to run on the shared default password. Nobody types it, but don't delete that file: without it OneCLI can't reach its database the next time its container is recreated.
 - **Provider blocks** `data/provider-fallback.json`: which providers are blocked until when, which provider each Ruby session last ran on, and notice bookkeeping. Safe to delete; it rebuilds itself.
 
 ---
@@ -270,10 +271,10 @@ Each entry gives the commit(s) and the reason. Run `git log upstream/main..main`
 ### Discord
 - **Multiple bots in one install** (`bc5d88a1`, `b14a99b2`, `5cc0aec7`, module `src/channels/discord-instances.ts`). *Why:* each agent has its own bot identity. It's a separate module because `/update-nanoclaw` overwrites `src/channels/discord.ts` from upstream byte-for-byte; edits there get wiped (this happened twice).
 - **Agents rename their threads** (`40e486e9`, `9faefaa9`). Adds a `rename_thread` tool and an automatic reminder on brand-new threads. *Why:* Discord's adapter names every new thread "Thread &lt;timestamp&gt;", and agents forgot to rename without the reminder.
-- **Image attachments fixed** (`bd35500d`) and an adapter patch (`3356567e`). *Why:* images sent in Discord never reached the agent, and nothing reported an error.
+- **Image attachments fixed** (`bd35500d`). *Why:* images sent in Discord never reached the agent, and nothing reported an error. The adapter patch that went with it (`3356567e`) was replaced in the 2026-12-04 update by upstream's backport of the same fix.
 - **👀 reaction on every message an agent picks up** (`65148768`). *Why:* the sender can see a message was received even while the agent is busy.
-- **Clearer new-channel approval card** (`src/modules/permissions/channel-approval.ts` + `index.ts`). Buttons read "Connect to an existing agent" / "Create a new agent", and each first-step click and an orphaned name reply is logged. *Why:* on 2026-12-03 "Connect new agent" was clicked expecting it to connect HA Manager; it silently waited for a new agent's name and the channel stayed unwired with nothing in the logs.
-- **`mention-sticky` follows only threads the bot was tagged in** (`src/router.ts`, `hasTriggeredMessage` in `src/mailbox/`, test `src/router-sticky-accumulate.test.ts`). Sticky used to mean "the bot has a session in this thread", but `ignored_message_policy=accumulate` creates a session silently to hold background context. Now a thread counts only if a message there actually woke the bot. *Why:* on 2026-12-03, with Ruby and HA Manager both wired to #zoning-workflow, Ruby jumped into every HA Manager thread after its first message.
+- **Clearer new-channel approval card** (`src/modules/permissions/channel-approval.ts` + `index.ts`). Buttons read "Connect to an existing agent" / "Create a new agent", and sending the agent-selection card and an orphaned name reply are logged (merged into upstream's rewrite of this code on 2026-12-04). *Why:* on 2026-12-03 "Connect new agent" was clicked expecting it to connect HA Manager; it silently waited for a new agent's name and the channel stayed unwired with nothing in the logs.
+- **`mention-sticky` follows only threads the bot was tagged in.** Upstream v2026.11.0 ships this fix (`wakeEvidence`), so the fork's version (`4477ee05`) was dropped on 2026-12-04. The fork's regression test `src/router-sticky-accumulate.test.ts` is kept and passes against upstream's code. *Why it mattered:* on 2026-12-03 Ruby jumped into every HA Manager thread in #zoning-workflow.
 
 ### Scheduled tasks
 - **Task posts stay in the originating thread** (`7b0e939e`, `9c0d4151`). The host follows the chain of task creators back to the original conversation. *Why:* PR monitors and workers were posting into the main channel.
@@ -290,9 +291,10 @@ Each entry gives the commit(s) and the reason. Run `git log upstream/main..main`
 ### Reliability
 - **Longer idle limit for chat-thread sessions**: 2 hours instead of 30 minutes (`1dafc0af`, lowered from 24 h in `7e76edb7`), adjustable with `NANOCLAW_THREAD_IDLE_CEILING_MS` (60 s to 24 h). *Why:* sessions waiting on CI, a PR or a human were being killed at 30 minutes, but 24 hours let finished or abandoned sub-agent threads hold containers for a day. A killed thread restarts on its next message.
 - **Compaction handling** (`7f465036`, `a3df466b`): messages that arrive during auto-compaction get answered, a fresh session gets recent history backfilled, and the user sees a notice while compaction runs.
-- **A deleted transcript starts a fresh session** (`b329d78f`) instead of failing with "No conversation found" and dropping the message.
 - **OneCLI CA-directory fix** (`4692664c`). *Why:* a Docker race could create a directory where a certificate file belongs and block every container from starting.
 - **Host tests ignore the real `.env`** (`18b4294d`). *Why:* local settings were changing test results.
+
+**Dropped in the 2026-12-04 update because upstream now covers them:** a deleted transcript starting a fresh session (`b329d78f`), the container removal-race fix in `src/drivers/docker-driver.ts`, and logging "Stopping" only once per container (`e29a24ae`; upstream logs every stop on purpose).
 
 ### Session tools
 - **`ncl sessions close --id <session>`** (`7e76edb7`): stops a session's container and archives the session. *Why:* stopping a sub-agent or thread left its container running until the idle limit. Agents can close only their own group's sessions, and never the one they're running in.
@@ -340,6 +342,10 @@ Always use **`/update-nanoclaw`** in Claude Code. It's built for customized fork
 4. **Upstream may now ship something this fork added** (per-task models, idle limits, Discord fixes, …). If so, prefer upstream's version, drop ours, and update section 8.
 5. **Re-stamp the upgrade marker** if you committed anything (see section 11).
 6. **Update this file:** the "Last reviewed" line, and anything that changed.
+
+**Known snags (2026-12-04 update):**
+- If validation fails refreshing Discord from a stale `channels` branch, run the update with `NANOCLAW_REGISTRY_REMOTE=upstream`. The fork's `channels` branch was 350 commits behind until it was synced on 2026-12-04; sync it again on GitHub if it falls behind.
+- If host tests crash with `onParserTimeout … reading 'deref'` in `chat-sdk-bridge.test.ts`, run with `VITEST_MAX_WORKERS=4`. It's a Node 22 `fetch` (undici) bug under full parallel load, and plain upstream crashes the same way on this machine.
 
 ---
 
