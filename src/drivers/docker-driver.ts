@@ -62,14 +62,31 @@ export interface DockerDriverOptions extends MountPolicy {
 const WATCH_RECOVERY_BASE_MS = 1_000;
 const WATCH_RECOVERY_MAX_MS = 30_000;
 
+/**
+ * Docker rejects `docker rm --force` while its own `--rm` auto-removal is still
+ * running ("removal of container X is already in progress"). Only that error
+ * is waited out: sleep between probes (budget below), then give up.
+ * The budget is elapsed time on a monotonic clock, counted from Docker's first
+ * "already in progress" reply. Each probe and retry call inside it gets the time
+ * left as its timeout, but never under REMOVAL_PROBE_FLOOR_MS (1s), so the probe
+ * at the deadline still runs. A Docker that honours timeouts therefore ends the
+ * wait at most about two floors past the budget (a last inspect, then one
+ * `rm --force`). The first `rm` before that reply keeps the normal CLI timeout,
+ * and since `Cli.run` is synchronous, a Docker process that ignores the timeout
+ * kill can still overrun.
+ */
+const REMOVAL_IN_PROGRESS = /removal of container .+ is already in progress/i;
+const CONTAINER_NOT_FOUND = /No such (container|object)/i;
+const NETWORK_NOT_FOUND = /No such network|network .* not found/i;
+const REMOVAL_WAIT_BUDGET_MS = 15_000;
+const REMOVAL_WAIT_INTERVALS_MS = [200, 400, 800, 1_000];
+/** Minimum timeout for any Docker call inside the removal wait, so the probe at the deadline still runs (`execFileSync` treats 0 as no timeout). */
+const REMOVAL_PROBE_FLOOR_MS = 1_000;
+
 interface InstallWatch {
   subscribers: Set<(event: SessionEvent) => void>;
   attempt: number;
 }
-
-// Bound on waiting for the daemon to finish a removal it already started.
-const REMOVAL_CONFIRM_ATTEMPTS = 20;
-const REMOVAL_CONFIRM_INTERVAL_MS = 250;
 
 export class DockerSessionDriver implements SessionDriver {
   readonly kind = 'docker' as const;
@@ -491,6 +508,11 @@ class DockerHandle implements SessionHandle {
   #proc: SupervisedProcess | null = null;
   /** Log hygiene only — events are never intent-filtered here (that is the hub's job). */
   #stopping = false;
+  /** In-flight teardown only; cleared when it settles. Progress lives in the flags below. */
+  #stopPromise: Promise<void> | undefined;
+  #mainContainerRemoved = false;
+  readonly #removedAuxiliaryNames = new Set<string>();
+  #privateNetworkRemoved = false;
   /** Exit code the attach process observed; undefined until it exits. */
   #attachExitCode: number | null | undefined;
   readonly #stderrTail: string[] = [];
@@ -598,26 +620,51 @@ class DockerHandle implements SessionHandle {
    * Full teardown. That this blocks until the container is gone is an
    * implementation behavior (it happens to serialize workspace single-writer
    * during termination), not a contract guarantee — see `SessionHandle.stop`.
+   *
+   * Concurrent stops share one in-flight teardown: the removal poll yields, and
+   * a second teardown could finish first and see a successor reuse this
+   * container name. Completed steps are remembered per handle, so a later stop
+   * never re-runs them and a failed teardown retries only what is left
+   * (container-runner's finishAndResolve relies on that). The memory is
+   * per-handle only: handles built independently by listSessions do not share it.
    */
-  async stop(reason: string): Promise<void> {
-    // fork: log once. The finish path calls stop() again as a teardown check; only the first call is news.
-    const alreadyStopping = this.#stopping;
-    this.#stopping = true;
-    if (!alreadyStopping) log.info('Stopping session container', { containerName: this.name, reason });
-    const grace = String(this.pendingSpec?.stopGraceSeconds ?? 1);
-    try {
-      this.cli.run(['stop', '-t', grace, this.name]);
-    } catch {
-      // Already gone, or the daemon refused: fall back to killing the attach
-      // process so supervision never hangs waiting for an exit that cannot come.
-      this.#proc?.kill();
+  stop(reason: string): Promise<void> {
+    if (this.#stopPromise) {
+      // fork: the finish path calls stop() again as a teardown check; only the first call is news (e29a24ae).
+      log.debug('Stopping session container', { containerName: this.name, reason, joined: true });
+      return this.#stopPromise;
     }
-    try {
-      this.cli.run(['rm', '--force', this.name]);
-    } catch (error) {
-      await this.#confirmRemoved(this.name, error);
+    log.info('Stopping session container', { containerName: this.name, reason });
+    const teardown = this.#teardown().finally(() => {
+      if (this.#stopPromise === teardown) this.#stopPromise = undefined;
+    });
+    this.#stopPromise = teardown;
+    return teardown;
+  }
+
+  async #teardown(): Promise<void> {
+    this.#stopping = true;
+    if (this.#mainContainerRemoved) {
+      // Removed by an earlier stop; the attach process may still be alive.
+      if (this.#proc && this.#attachExitCode === undefined) this.#proc.kill();
+    } else {
+      const grace = String(this.pendingSpec?.stopGraceSeconds ?? 1);
+      try {
+        this.cli.run(['stop', '-t', grace, this.name]);
+      } catch {
+        // Already gone, or the daemon refused: fall back to killing the attach
+        // process so supervision never hangs waiting for an exit that cannot come.
+        this.#proc?.kill();
+      }
+      try {
+        this.cli.run(['rm', '--force', this.name]);
+      } catch (error) {
+        await this.#removeAfterFailure(this.name, error);
+      }
+      this.#mainContainerRemoved = true;
     }
     for (const auxiliary of [...this.auxiliaryNames].reverse()) {
+      if (this.#removedAuxiliaryNames.has(auxiliary)) continue;
       try {
         this.cli.run(['stop', '-t', '1', auxiliary]);
       } catch {
@@ -626,45 +673,87 @@ class DockerHandle implements SessionHandle {
       try {
         this.cli.run(['rm', '--force', auxiliary]);
       } catch (error) {
-        await this.#confirmRemoved(auxiliary, error);
+        await this.#removeAfterFailure(auxiliary, error);
       }
+      this.#removedAuxiliaryNames.add(auxiliary);
     }
-    if (this.privateNetwork) {
+    if (this.privateNetwork && !this.#privateNetworkRemoved) {
       try {
         this.cli.run(['network', 'rm', this.privateNetwork]);
-      } catch {
-        /* already gone or still in use */
+      } catch (error) {
+        if (!NETWORK_NOT_FOUND.test(errorMessage(error))) {
+          throw this.#teardownError(error, { networkName: this.privateNetwork });
+        }
       }
+      this.#privateNetworkRemoved = true;
+    }
+  }
+
+  /** Container status from an exact-name inspect; `null` when the container is gone. Other failures throw. */
+  #probeStatus(name: string, timeoutMs?: number): string | null {
+    try {
+      return this.cli
+        .run(['inspect', '--type', 'container', '--format', '{{.State.Status}}', name], { timeoutMs })
+        .trim();
+    } catch (probeError) {
+      if (CONTAINER_NOT_FOUND.test(errorMessage(probeError))) return null;
+      throw this.#teardownError(probeError, { containerName: name });
     }
   }
 
   /**
-   * A successful daemon query distinguishes auto-removal from a daemon outage.
-   * `docker stop` on a `--rm` container starts the daemon's own removal, so the
-   * follow-up `rm --force` fails with "removal already in progress" and `ps -a`
-   * still lists the container for a moment. That is a race, not a failure: wait
-   * briefly for the removal to land before reporting the container as stuck.
-   * Any other refusal is not going to resolve itself, so it is not waited on.
+   * `rm --force` failed. Only Docker's "removal already in progress" error is
+   * waited out; anything else gets a single existence probe and no sleep.
    */
-  async #confirmRemoved(name: string, error: unknown): Promise<void> {
-    const removalInProgress = /removal .*already in progress/i.test(error instanceof Error ? error.message : '');
-    const attempts = removalInProgress ? REMOVAL_CONFIRM_ATTEMPTS : 1;
-    for (let attempt = 0; attempt < attempts; attempt++) {
-      try {
-        const remaining = this.cli.run(['ps', '-a', '--filter', `name=^/${name}$`, '--format', '{{.Names}}']);
-        if (!remaining.trim()) return;
-      } catch (probeError) {
-        throw normalizeDockerError(probeError);
-      }
-      if (attempt < attempts - 1) await new Promise((resolve) => setTimeout(resolve, REMOVAL_CONFIRM_INTERVAL_MS));
+  async #removeAfterFailure(name: string, error: unknown): Promise<void> {
+    const message = errorMessage(error);
+    if (CONTAINER_NOT_FOUND.test(message)) return;
+    if (!REMOVAL_IN_PROGRESS.test(message)) {
+      if (this.#probeStatus(name) === null) return;
+      throw this.#teardownError(error, { containerName: name });
     }
-    // normalizeDockerError keeps raw runtime text off the seam; log it here so a
-    // teardown failure is diagnosable.
-    log.warn('Container still present after rm --force', {
-      containerName: name,
-      err: error instanceof Error ? error.message : String(error),
-    });
-    throw normalizeDockerError(error);
+    // Monotonic elapsed-time deadline: Docker call latency counts against the budget, not just the sleeps.
+    const deadline = performance.now() + REMOVAL_WAIT_BUDGET_MS;
+    const callTimeoutMs = () => Math.max(Math.ceil(deadline - performance.now()), REMOVAL_PROBE_FLOOR_MS);
+    for (let step = 0; ; step++) {
+      const status = this.#probeStatus(name, callTimeoutMs());
+      if (status === null) return;
+      if (status !== 'removing') {
+        try {
+          this.cli.run(['rm', '--force', name], { timeoutMs: callTimeoutMs() });
+          return;
+        } catch (retryError) {
+          const retryMessage = errorMessage(retryError);
+          if (CONTAINER_NOT_FOUND.test(retryMessage)) return;
+          if (!REMOVAL_IN_PROGRESS.test(retryMessage)) throw this.#teardownError(retryError, { containerName: name });
+        }
+      }
+      // The loop also probes once at the full budget, so a removal that finishes during the last sleep is seen.
+      const remainingMs = deadline - performance.now();
+      if (remainingMs <= 0) break;
+      const scheduledInterval = REMOVAL_WAIT_INTERVALS_MS[Math.min(step, REMOVAL_WAIT_INTERVALS_MS.length - 1)]!;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(scheduledInterval, remainingMs)));
+    }
+    throw this.#teardownError(error, { containerName: name });
+  }
+
+  /**
+   * `unknown` drops Docker's words from the error, so log them under the same
+   * opaqueRef, naming the container or network that failed.
+   */
+  #teardownError(
+    error: unknown,
+    resource: { containerName: string } | { networkName: string },
+  ): Error & SessionFailure {
+    const failure = normalizeDockerError(error);
+    if (failure.kind === 'unknown') {
+      log.warn('Docker teardown failed', {
+        ...resource,
+        opaqueRef: failure.opaqueRef,
+        dockerError: errorMessage(error).trim(),
+      });
+    }
+    return failure;
   }
 
   /** `docker exec` against this session's container — see `SessionExecSpec`. */
@@ -879,6 +968,10 @@ export function envArgs(env: Record<string, string>): string[] {
 
 export function labelArgs(labels: Record<string, string>): string[] {
   return Object.entries(labels).flatMap(([k, v]) => ['--label', `${k}=${v}`]);
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 export function normalizeDockerError(error: unknown): Error & SessionFailure {
