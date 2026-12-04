@@ -311,6 +311,7 @@ Each entry gives the commit(s) and the reason. Run `git log upstream/main..main`
 | `frontend-engineer` (changed) | container | Stricter visual verification: zero console errors and warnings; desktop light/dark, tablet and mobile-dark screenshots |
 | `add-ha-bridge` | operator | Lets agents run Home Assistant websocket-only commands (registry, repairs, dashboards) through OneCLI |
 | `add-rtk` (fixed) | operator | rtk setup (section 7); upstream's version mounted to a path NanoClaw rejects |
+| `pawsavvy-workflows`, `delegating-work` | Ruby only (`data/v2-sessions/<ruby-id>/.claude-shared/skills/`, not in git) | Moved out of Ruby's standing instructions on 2026-12-03, unchanged, so Codex's 32 KB `AGENTS.md` cap no longer drops NanoClaw's own sections when Ruby falls back to Codex. Her rules went from 26 KB to 8.7 KB and point to these skills. Backup: `groups/dm-with-tia/instructions.prepend.md.bak-2026-12-03`. Keep her rules under ~9 KB. |
 | `fix-agent-memory` | operator | See "Session tools" |
 | `supabase`, `supabase-postgres-best-practices` | operator | Supabase reference skills |
 
