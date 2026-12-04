@@ -32,7 +32,7 @@ import { findSessionForAgent } from './db/sessions.js';
 import { backfillSession, fanInboundMessage } from './modules/cross-session-context/index.js';
 import { startTypingRefresh, stopTypingRefresh } from './modules/typing/index.js';
 import { log } from './log.js';
-import { resolveSession, writeSessionMessage } from './session-manager.js';
+import { resolveSession, withExistingMailboxSession, writeSessionMessage } from './session-manager.js';
 import { requestWake } from './request-wake.js';
 import { getSession } from './db/sessions.js';
 import type { AgentGroup, MessagingGroup, MessagingGroupAgent, Session } from './types.js';
@@ -470,10 +470,11 @@ export async function routeInbound(event: InboundEvent): Promise<void> {
  *                      wired to one chat, use engage_mode='pattern' with
  *                      the disambiguator as the regex.
  *   'mention-sticky' — platform mention OR an active per-thread session
- *                      already exists for this (agent, mg, thread). The
- *                      session existence IS our subscription state; once
- *                      a thread has engaged us once, follow-ups arrive
- *                      with no mention and should still fire.
+ *                      for this (agent, mg, thread) in which the agent was
+ *                      already woken. Once a thread has engaged us once,
+ *                      follow-ups arrive with no mention and should still
+ *                      fire. A session that only holds accumulated
+ *                      (trigger=0) context does not count.
  */
 async function evaluateEngage(
   agent: MessagingGroupAgent,
@@ -501,7 +502,14 @@ async function evaluateEngage(
       // — the thread was activated before, keep firing.
       if (mg.is_group === 0) return false; // DMs never use mention-sticky sensibly
       const existing = await findSessionForAgent(agent.agent_group_id, mg.id, threadId);
-      return existing !== undefined;
+      if (!existing) return false;
+      // A session alone is not engagement: ignored_message_policy='accumulate'
+      // creates one silently to hold background context. Only a thread where
+      // the agent was actually woken (a trigger=1 message) is sticky.
+      return (
+        (await withExistingMailboxSession(existing.agent_group_id, existing.id, (m) => m.hasTriggeredMessage())) ===
+        true
+      );
     }
     default:
       // Unrecognized engage_mode (e.g. stale data from a past CLI version,
