@@ -178,6 +178,9 @@ These are the easiest things to lose. If you rebuild the install, recreate them.
 | `DISCORD_INSTANCES` + `DISCORD_*_HA` / `DISCORD_*_ROBERT` | `ha,robert` + secrets | The two extra Discord bots |
 | `NANOCLAW_TESTENV_PORT_BASE` | `56000` | Port range for `ncl test-envs` Supabase stacks |
 | `NANOCLAW_DEFAULT_MODEL` | `claude-sonnet-5` | Model for any group that doesn't set one |
+| `NANOCLAW_ABSOLUTE_CEILING_MS` | `3000000` (50 min) | The host kills a container after this long with no agent activity (default 30 min). Long test runs and e2e waits look idle, and on 2026-12-03 six PawSavvy workers were killed mid-task at 30 min. Tia chose 50. |
+| `USAGE_MONITOR_GROUPS` | `dm-with-tia` | Agent groups whose containers report Claude and ChatGPT usage (see "Usage monitor" below). (2026-12-03) |
+| `USAGE_TOPIC_CHANNELS` | `general,paw-savvy,home-assistant` | Discord channels whose topic shows live usage. The bot wired to each channel needs Manage Channels there. (2026-12-03) |
 
 ### rtk: compressed command output for agents (2026-12-03)
 
@@ -194,6 +197,18 @@ These are the easiest things to lose. If you rebuild the install, recreate them.
    - A `PreToolUse` hook on Bash: `test -x /workspace/extra/rtk/rtk && exec /workspace/extra/rtk/rtk hook claude; exit 0`. If the binary is missing, the hook does nothing and commands run normally.
 
 **Maintenance.** The full procedure is in `.claude/skills/add-rtk/SKILL.md`, and removal is in `REMOVE.md`. If the agent image's default PATH ever changes, update the PATH line in each `settings.json`. Savings are shown by `rtk gain`.
+
+### Usage monitor: alerts and channel topics (2026-12-03)
+
+**What it is.** Live Claude and ChatGPT usage, shown in the topic of #general, #paw-savvy and #home-assistant (e.g. `Claude 5h 11% · wk 14% · ChatGPT 22%/mo · on Claude`), plus one DM to Tia when any usage window reaches 75%.
+
+**Why.** Tia wants to see usage at a glance and get warned before a limit hits. It is also the first piece of the provider fallback (`docs/plans/provider-fallback.md`).
+
+**How it's wired.**
+- **Container** (`container/agent-runner/src/usage-monitor.ts`, on only when the host sets `NANOCLAW_USAGE_MONITOR=1`): every 5 minutes it runs `/usage` through the Claude Code engine as a separate call (0 tokens, no transcript) and reads `chatgpt.com/backend-api/wham/usage` through OneCLI (plan and usage window only). A state file at `/workspace/agent/.usage-monitor-state.json` keeps it to one check per 5 minutes across the group's sessions. It sends a `usage_update` system message only when the numbers change.
+- **Host** (`src/provider-usage.ts`, `src/provider-usage-config.ts`): accepts `usage_update` only from groups in `USAGE_MONITOR_GROUPS`, saves the latest numbers to `data/provider-usage.json`, sends the 75% DM once per window, and PATCHes Discord channel topics at most once per 5 minutes per channel (Discord allows 2 edits per 10 minutes).
+- **Hooks in upstream files:** one line each in `src/container-runner.ts` (container env), `src/modules/index.ts` (import) and `container/agent-runner/src/index.ts` (start).
+- **Why `/usage` and not an API:** Claude's built-in warnings come only at 90% for the 5-hour window, and calling the usage endpoint directly would mean handling gateway credentials outside Claude Code. `/usage` output is display text, so a Claude Code update could break the parser. If it does, the monitor logs a warning and skips Claude.
 
 ### Extra agent providers: Codex and Cursor (2026-12-03)
 
@@ -224,6 +239,8 @@ Each entry gives the commit(s) and the reason. Run `git log upstream/main..main`
 - **Agents rename their threads** (`40e486e9`, `9faefaa9`). Adds a `rename_thread` tool and an automatic reminder on brand-new threads. *Why:* Discord's adapter names every new thread "Thread &lt;timestamp&gt;", and agents forgot to rename without the reminder.
 - **Image attachments fixed** (`bd35500d`) and an adapter patch (`3356567e`). *Why:* images sent in Discord never reached the agent, and nothing reported an error.
 - **👀 reaction on every message an agent picks up** (`65148768`). *Why:* the sender can see a message was received even while the agent is busy.
+- **Clearer new-channel approval card** (`src/modules/permissions/channel-approval.ts` + `index.ts`). Buttons read "Connect to an existing agent" / "Create a new agent", and each first-step click and an orphaned name reply is logged. *Why:* on 2026-12-03 "Connect new agent" was clicked expecting it to connect HA Manager; it silently waited for a new agent's name and the channel stayed unwired with nothing in the logs.
+- **`mention-sticky` follows only threads the bot was tagged in** (`src/router.ts`, `hasTriggeredMessage` in `src/mailbox/`, test `src/router-sticky-accumulate.test.ts`). Sticky used to mean "the bot has a session in this thread", but `ignored_message_policy=accumulate` creates a session silently to hold background context. Now a thread counts only if a message there actually woke the bot. *Why:* on 2026-12-03, with Ruby and HA Manager both wired to #zoning-workflow, Ruby jumped into every HA Manager thread after its first message.
 
 ### Scheduled tasks
 - **Task posts stay in the originating thread** (`7b0e939e`, `9c0d4151`). The host follows the chain of task creators back to the original conversation. *Why:* PR monitors and workers were posting into the main channel.
@@ -239,8 +256,6 @@ Each entry gives the commit(s) and the reason. Run `git log upstream/main..main`
 - **24-hour idle limit for chat-thread sessions** instead of 30 minutes (`1dafc0af`). *Why:* sessions waiting on CI, a PR or a human were being killed.
 - **Compaction handling** (`7f465036`, `a3df466b`): messages that arrive during auto-compaction get answered, a fresh session gets recent history backfilled, and the user sees a notice while compaction runs.
 - **A deleted transcript starts a fresh session** (`b329d78f`) instead of failing with "No conversation found" and dropping the message.
-- **Clearer new-channel approval card** (`src/modules/permissions/channel-approval.ts` + `index.ts`). Buttons read "Connect to an existing agent" / "Create a new agent", and each first-step click and an orphaned name reply is logged. *Why:* on 2026-12-03 "Connect new agent" was clicked expecting it to connect HA Manager; it silently waited for a new agent's name and the channel stayed unwired with nothing in the logs.
-- **`mention-sticky` follows only threads the bot was tagged in** (`src/router.ts`, `hasTriggeredMessage` in `src/mailbox/`, test `src/router-sticky-accumulate.test.ts`). Sticky used to mean "the bot has a session in this thread", but `ignored_message_policy=accumulate` creates a session silently to hold background context. Now a thread counts only if a message there actually woke the bot. *Why:* on 2026-12-03, with Ruby and HA Manager both wired to #zoning-workflow, Ruby jumped into every HA Manager thread after its first message.
 - **OneCLI CA-directory fix** (`4692664c`). *Why:* a Docker race could create a directory where a certificate file belongs and block every container from starting.
 - **Host tests ignore the real `.env`** (`18b4294d`). *Why:* local settings were changing test results.
 

@@ -21,14 +21,18 @@ When an agent can't use Claude because of a usage limit, it keeps working on Cod
 2. **Chain:** Claude → Codex → Cursor Composer, configurable per agent group, off by default. **Turned on for Ruby only** (`dm-with-tia`) to start.
 3. **Same model-tier rules on every provider.** Ruby's current rules (CLAUDE.md "Pick the model yourself…") are written in terms of tiers. Each tier maps to a model on each provider:
 
-   | Tier | Claude | Codex | Cursor |
+   | Tier | Claude | Codex (ChatGPT) | Cursor |
    |---|---|---|---|
-   | light (lookups, searches, summaries, checks) | haiku | *from catalogue* | *from catalogue* |
-   | standard (default: code, reviews) | sonnet | *from catalogue* | composer-2.5 |
-   | heavy (complex architecture, security, migrations, a bug standard failed) | opus | *from catalogue* | *from catalogue* |
-   | premium (only when Tia says so) | fable | *from catalogue* | *from catalogue* |
+   | light (lookups, searches, summaries, checks) | haiku | `gpt-6-luna`, effort low | `claude-haiku-5-5` → `composer-2.5` fast |
+   | standard (default: code, reviews) | sonnet | `gpt-6-luna`, effort medium | `claude-sonnet-5-5` → `composer-2.5` |
+   | heavy (complex architecture, security, migrations, a bug standard failed) | opus | `gpt-6-luna`, effort high | `claude-opus-5-5` → `composer-2.5` |
+   | premium (only when Tia says so) | fable | `gpt-6-luna`, effort max | `claude-fable-5-2` → `composer-2.5` |
 
-   The Codex and Cursor columns are filled at build time from each provider's live model list (Codex `model/list`, Cursor `api.cursor.com/v1/models`), and Tia approves them. Nothing is guessed. The table lives in one config file (`config/model-tiers.json`). Ruby's main session runs at the *heavy* tier, as it does on Opus today.
+   **Proposed, awaiting Tia's approval.** These come from the live model lists fetched on 2026-12-03 through Ruby's OneCLI agent:
+   - Codex (`chatgpt.com/backend-api/codex/models`): only `gpt-6-luna` ("fast and affordable") and `gpt-5.6-luna` (legacy) are listed for this account. `gpt-5.6-terra` and `gpt-reserve` exist but are hidden. With one current model, the tiers differ by reasoning effort.
+   - Cursor (`api.cursor.com/v1/models`): 57 models, including Composer 2.5, GPT-6.x Sol/Astra, Gemini 4 Neon/Hydrogen and Claude models billed through Cursor. **Cursor runs in two stages (Tia, 2026-12-03):** first the Anthropic models offered through Cursor, billed to Cursor's usage, not the Claude subscription. When Cursor reports its own usage for those is exhausted, it switches to `composer-2.5` (the arrow in the table). Composer is used only when Claude, Codex *and* Cursor's premium usage are all out. If an Anthropic model is unavailable on Cursor, the GPT equivalent is used (`gpt-6.2-sol` by effort). Cursor's premium exhaustion is detected from its usage-limit error (there is no usage endpoint) and gets its own `blocked_until` backoff, like the other providers.
+
+   The table lives in one config file (`config/model-tiers.json`). Ruby's main session runs at the *heavy* tier, as it does on Opus today.
    - **Tasks and sub-agents on the fallback provider:** the agent picks the tier itself, using the same rules (Tia's answer a). A task created with `--model sonnet` while on Codex resolves to the Codex *standard* model, and the agent can also give a tier name (`--model heavy`). The Fable approval gate applies to the *premium* tier on every provider. The "tell Tia when using Opus" rule applies to *heavy*.
    - **Sub-agent support differs:** Claude has its Agent tool. Cursor has native sub-agents. The NanoClaw Codex provider has none today, so on Codex, work Ruby would hand to a sub-agent runs as an `ncl tasks` job instead. This needs to be checked during the build.
 4. **rtk on every provider.** rtk 1.2.1 (already mounted) has hook modes for `codex` and `cursor` as well as `claude`. Each provider's hook config gets the same rewrite as Claude's settings.json, with rtk first on PATH. If the binary is missing, commands run normally.
@@ -61,7 +65,9 @@ Pieces:
 
 **Risks**
 - **Behavior differences:** Codex and Composer may follow CLAUDE.md, skills and house rules less faithfully. Test on a low-stakes group first.
-- **Claude's 75% signal:** the SDK sends `rate_limit_event` "when rate limit info changes", and it includes `utilization` on warnings. The build must confirm it fires below 75%. If it only warns at higher levels, Claude's 75% alert would come late, and we'd need another usage source. This is checked first.
+- **Claude usage source (decided 2026-12-03):** the Claude binary's built-in usage warnings are fixed at 90% (5-hour) and 75/50/25% (weekly), too late for a 5-hour 75% alert. Instead, while a Claude session runs, the agent-runner sends `/usage` to the Claude Code engine every 5 minutes as a separate SDK call, outside Ruby's conversation. Tested headless on the host (Claude Code 2.1.336): zero tokens and zero turns, returning "Current session: N% used · resets …", "Current week (all models)" and "Current week (Fable)". The output is display text, so a parse failure logs a warning and skips the update, never breaking the turn. Alerts only flow while an agent session is running. Calling `api/oauth/usage` directly was rejected: it means handling gateway credentials outside Claude Code.
+- **ChatGPT plan is Go (checked 2026-12-03):** a single 30-day usage window (`chatgpt.com/backend-api/wham/usage`: 22% used, resets 2027-01-02), with no 5-hour window. Codex fallback spends a monthly allowance. The Codex usage source is that endpoint (or the app-server rate-limits notification while on Codex).
+- **OneCLI grants:** each agent that falls back needs the `Codex`, `Cursor` and `Cursor models` secrets attached. Ruby has all three, as of 2026-12-03.
 - **Codex instruction file:** Codex reads a composed AGENTS.md, not CLAUDE.md. Check that Ruby's rules (permission rule, house rules) all reach it.
 - **Upstream drift:** this touches upstream-owned files (`container-runner.ts`, `delivery.ts`, `poll-loop.ts`, the Codex payload). Keep the logic in new modules (`src/provider-fallback.ts`, `container/agent-runner/src/provider-fallback.ts`) with small hooks in those files, like the fork's Discord-instances approach. Changes to the Codex payload get overwritten when the skill is refreshed, so the rate-limit reading should either live in a fork module or be offered upstream.
 
@@ -77,6 +83,14 @@ Pieces:
 7. Turn it on for Ruby only. Test by forcing a block (`ncl` debug flag) rather than waiting for a real limit.
 
 ## Decisions (Tia, 2026-12-03)
+
+- **Codex scope depends on the ChatGPT plan**, read live from `wham/usage` `plan_type` (cached with the usage snapshot):
+  - **Go** (Tia's current plan, a single 30-day window): Codex is used **only for chat**, meaning Ruby's own replies, on `gpt-6-luna`. Coding work (scheduled tasks and sub-agents) skips Codex and goes **straight to Cursor** on the tier table's Cursor column.
+  - **Plus or Pro**: Codex covers chat, tasks and sub-agents, using the Codex coding models equivalent to haiku / sonnet / opus / fable. Those models are only visible on a Plus/Pro account, so when the plan changes, the tier table's Codex column is rebuilt from the live `codex/models` list and shown to Tia for approval before use. Until then, the Go behavior stays.
+  - Any other or unknown plan is treated like Go.
+
+- **Model tier table approved** as proposed: Codex `gpt-6-luna` by effort, Cursor `composer-2.5` throughout.
+- **Live usage in the channel topic** of #general, #paw-savvy and #home-assistant, e.g. `Claude 5h 11% · wk 14% · ChatGPT 22%/mo · on Claude`. It updates at most every 5–10 minutes (Discord allows 2 topic edits per 10 min per channel). It needs the Manage Channels permission for the main bot (#general, #paw-savvy) and the `ha` bot (#home-assistant). The 75% alerts and switch notices stay ordinary messages so they notify.
 
 - Fallback applies to chat, scheduled tasks and sub-agents. On a fallback provider the agent picks the model tier itself.
 - Start with Ruby only.

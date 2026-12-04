@@ -45,6 +45,7 @@ import { resolvePluginServer } from './plugin-mcp.js';
 import { registerProviderMemorySessionHook } from './provider-contracts/realize.js';
 import type { McpServerConfig } from './providers/types.js';
 import { runPollLoop } from './poll-loop.js';
+import { startUsageMonitor } from './usage-monitor.js'; // fork: provider usage monitor
 
 function log(msg: string): void {
   console.error(`[agent-runner] ${msg}`);
@@ -128,6 +129,7 @@ async function main(): Promise<void> {
     speed: config.speed,
   });
   registerProviderMemorySessionHook(providerName, provider, MEMORY_SESSION_HOOK);
+  startUsageMonitor(); // fork: no-op unless NANOCLAW_USAGE_MONITOR=1
 
   try {
     await runPollLoop({

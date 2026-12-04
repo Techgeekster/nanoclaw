@@ -26,3 +26,6 @@ import './agent-to-agent/index.js';
 import './self-mod/index.js';
 import './test-env/index.js';
 import './community-portal/index.js';
+
+// Fork: provider usage monitor (usage_update telemetry, alerts, Discord topics).
+import '../provider-usage.js';
