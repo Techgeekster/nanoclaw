@@ -630,8 +630,7 @@ class DockerHandle implements SessionHandle {
    */
   stop(reason: string): Promise<void> {
     if (this.#stopPromise) {
-      // fork: the finish path calls stop() again as a teardown check; only the first call is news (e29a24ae).
-      log.debug('Stopping session container', { containerName: this.name, reason, joined: true });
+      log.info('Stopping session container', { containerName: this.name, reason, joined: true });
       return this.#stopPromise;
     }
     log.info('Stopping session container', { containerName: this.name, reason });
