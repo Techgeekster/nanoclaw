@@ -533,7 +533,12 @@ async function handleChannelApprovalResponse(payload: ResponsePayload): Promise<
         messagingGroupId: row.messaging_group_id,
         err,
       });
+      return true;
     }
+    log.info('Channel registration: agent-selection card sent', {
+      messagingGroupId: row.messaging_group_id,
+      approverId,
+    });
     return true;
   }
 
@@ -576,6 +581,10 @@ async function handleChannelApprovalResponse(payload: ResponsePayload): Promise<
         undefined,
         approverDm.instance,
       );
+      log.info('Channel registration: waiting for new agent name', {
+        messagingGroupId: row.messaging_group_id,
+        approverId,
+      });
     } catch (err) {
       log.error('Channel registration: name prompt delivery failed', {
         messagingGroupId: row.messaging_group_id,
@@ -653,7 +662,13 @@ registerMessageInterceptor(async (event: InboundEvent): Promise<boolean> => {
   }
 
   const row = await getPendingChannelApproval(pending.channelMgId);
-  if (!row) return true;
+  if (!row) {
+    log.warn('Channel registration: name reply ignored — approval no longer pending', {
+      userId,
+      messagingGroupId: pending.channelMgId,
+    });
+    return true;
+  }
 
   const created = await createNewAgentGroup(text);
   if (typeof created === 'string') {

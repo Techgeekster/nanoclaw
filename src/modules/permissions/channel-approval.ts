@@ -11,7 +11,7 @@
  *   3. Deliver a card with three action families:
  *        a. Connect to [agent] — one button per existing agent group.
  *           Single-agent installs get a one-click connect.
- *        b. Connect new agent — prompts for a free-text name, creates
+ *        b. Create a new agent — prompts for a free-text name, creates
  *           the agent immediately on reply.
  *        c. Reject — deny the channel.
  *   4. Record a `pending_channel_approvals` row holding the original event
@@ -132,14 +132,14 @@ async function buildApprovalOptions(agentGroups: AgentGroup[], approverUserId?: 
     });
   } else if (visibleAgentGroups.length > 1) {
     options.push({
-      label: 'Choose existing agent',
-      selectedLabel: '📋 Choosing…',
+      label: 'Connect to an existing agent',
+      selectedLabel: '📋 Pick the agent on the next card…',
       value: CHOOSE_EXISTING_VALUE,
     });
   }
   options.push({
-    label: 'Connect new agent',
-    selectedLabel: '🆕 Connecting new agent…',
+    label: 'Create a new agent',
+    selectedLabel: '🆕 Reply with a name for the new agent…',
     value: NEW_AGENT_VALUE,
   });
   options.push({
