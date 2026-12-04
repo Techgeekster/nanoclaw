@@ -15,8 +15,7 @@ const TEXT = [
   "What's contributing to your usage?",
 ].join('\n');
 
-const COST_SUMMARY =
-  'Total cost: $0.0000 Total duration (API): 0s Total duration (wall): 0s Usage: 0 input, 0 output';
+const COST_SUMMARY = 'Total cost: $0.0000 Total duration (API): 0s Total duration (wall): 0s Usage: 0 input, 0 output';
 
 function deps(over: Partial<PollDeps> = {}): PollDeps & { handle: ReturnType<typeof vi.fn> } {
   return {
