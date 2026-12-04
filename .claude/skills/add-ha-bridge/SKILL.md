@@ -77,4 +77,8 @@ REST can't do registry, repairs, dashboards or areas. Use the bridge (OneCLI add
 <type> is HA's websocket command type, e.g. config/entity_registry/list, config/entity_registry/remove,
 config/device_registry/update, repairs/list_issues, lovelace/config. Body = the command's fields, no id/type.
 Ask Tia before any remove/delete or anything hard to undo.
+unknown_command = HA has no such command (not a bridge block; bridge refusals are 403s).
+HACS is built in as "marketplace" on HA 2026.12+: use marketplace/*, never hacs/*.
+  marketplace/repositories/list (read), marketplace/repository/info {"repository_id":"<id>"} (read),
+  marketplace/repository/refresh {"repository":"<id>"} (admin)
 ```
