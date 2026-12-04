@@ -35,7 +35,7 @@ import fs from 'fs';
 import { getSessionClaim } from './db/coordination.js';
 import { getSession, isTaskThread, updateSession } from './db/sessions.js';
 import { getAgentGroup } from './db/agent-groups.js';
-import { ABSOLUTE_CEILING_MS_RAW, CLAIM_STUCK_MS_RAW } from './config.js';
+import { ABSOLUTE_CEILING_MS_RAW, CLAIM_STUCK_MS_RAW, THREAD_IDLE_CEILING_MS_RAW } from './config.js';
 import { log } from './log.js';
 import { heartbeatPath, withExistingMailboxSession } from './session-manager.js';
 import { getContainerStartedAtMs, isContainerRunning, killContainer } from './container-runner.js';
@@ -70,8 +70,16 @@ export const ABSOLUTE_CEILING_MS = envOverrideMs(
 );
 // Idle ceiling for chat-thread sessions, which legitimately sit quiet for hours
 // while sub-agents wait on a PR / CI / the user. Bounds the containers (~0.5 GB
-// each) a forgotten thread can hold.
-export const THREAD_IDLE_CEILING_MS = 24 * 60 * 60 * 1000;
+// each) a forgotten thread can hold. Was 24 h, which let finished or abandoned
+// sub-agent threads sit for a day; 2 h still covers a normal CI/PR wait, and a
+// killed thread restarts on its next message. Override with
+// NANOCLAW_THREAD_IDLE_CEILING_MS (60 s .. 24 h).
+export const THREAD_IDLE_CEILING_MS = envOverrideMs(
+  'NANOCLAW_THREAD_IDLE_CEILING_MS',
+  THREAD_IDLE_CEILING_MS_RAW,
+  2 * 60 * 60 * 1000,
+  60 * 1000,
+);
 // Stuck tolerance window applied per 'processing' claim — "did we see any
 // signs of life since this message was claimed?" Override with
 // NANOCLAW_CLAIM_STUCK_MS (10 s .. 24 h).

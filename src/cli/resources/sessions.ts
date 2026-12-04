@@ -4,6 +4,9 @@ import {
   sessionHistory,
   type HistoryRow,
 } from '../../modules/cross-session-context/index.js';
+import { killContainer } from '../../container-runner.js';
+import { getSession, updateSession } from '../../db/sessions.js';
+import { log } from '../../log.js';
 import { registerResource } from '../crud.js';
 
 registerResource({
@@ -50,6 +53,34 @@ registerResource({
   ],
   operations: { list: 'open', get: 'open' },
   customOperations: {
+    close: {
+      access: 'open',
+      description:
+        'Close a session you no longer need: stops its container and archives it so it is never woken again. ' +
+        'Use this when you stop or finish with a sub-agent / thread session — stopping alone leaves the session active ' +
+        'and its container running until the idle ceiling. You cannot close the session you are running in. ' +
+        'Closed sessions are archived, not deleted; a new message in the same thread opens a fresh session.',
+      examples: [`ncl sessions close --id sess-1751234-abc123`],
+      args: [{ name: 'id', type: 'string', description: 'Session id (from `ncl sessions list`).', required: true }],
+      handler: async (args, ctx) => {
+        const id = String(args.id);
+        const session = await getSession(id);
+        // Same "not found" for another group's session as for a missing one (no existence oracle).
+        if (!session || (ctx.caller === 'agent' && session.agent_group_id !== ctx.agentGroupId)) {
+          throw new Error(`session not found: ${id}`);
+        }
+        if (ctx.caller === 'agent' && ctx.sessionId === id) {
+          throw new Error('You cannot close the session you are running in.');
+        }
+        if (session.status === 'closed' && session.container_status === 'stopped') {
+          return { id, status: 'closed', note: 'already closed' };
+        }
+        await updateSession(id, { status: 'closed' });
+        killContainer(id, 'session-closed');
+        log.info('Session closed via ncl', { sessionId: id, caller: ctx.caller });
+        return { id, status: 'closed' };
+      },
+    },
     history: {
       access: 'open',
       description:

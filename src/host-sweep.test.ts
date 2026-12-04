@@ -66,11 +66,11 @@ describe('decideStuckAction', () => {
     });
   });
 
-  it('gives a chat-thread session the 24 h idle ceiling, not 30 min', () => {
+  it('gives a chat-thread session the long thread idle ceiling, not 30 min', () => {
     expect(
       decideStuckAction({
         now: BASE,
-        heartbeatMtimeMs: BASE - 10 * ABSOLUTE_CEILING_MS,
+        heartbeatMtimeMs: BASE - THREAD_IDLE_CEILING_MS / 2,
         containerState: null,
         claims: [],
         longLivedThread: true,
@@ -78,7 +78,7 @@ describe('decideStuckAction', () => {
     ).toEqual({ action: 'ok' });
   });
 
-  it('kills a chat-thread session idle past 24 h', () => {
+  it('kills a chat-thread session idle past the thread ceiling', () => {
     expect(
       decideStuckAction({
         now: BASE,
@@ -97,7 +97,7 @@ describe('decideStuckAction', () => {
   it('still kills an exempt session whose claimed message went silent', () => {
     const res = decideStuckAction({
       now: BASE,
-      heartbeatMtimeMs: BASE - 10 * ABSOLUTE_CEILING_MS,
+      heartbeatMtimeMs: BASE - THREAD_IDLE_CEILING_MS / 2,
       containerState: null,
       claims: [claim('m1', CLAIM_STUCK_MS + 1)],
       longLivedThread: true,
