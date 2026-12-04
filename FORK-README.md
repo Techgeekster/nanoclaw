@@ -288,13 +288,14 @@ Each entry gives the commit(s) and the reason. Run `git log upstream/main..main`
 - **Model tiers** (`light|standard|heavy|premium`) for `ncl tasks --model`, resolved per provider; the Fable approval hold also covers `premium`.
 
 ### Reliability
-- **24-hour idle limit for chat-thread sessions** instead of 30 minutes (`1dafc0af`). *Why:* sessions waiting on CI, a PR or a human were being killed.
+- **Longer idle limit for chat-thread sessions**: 2 hours instead of 30 minutes (`1dafc0af`, lowered from 24 h in `7e76edb7`), adjustable with `NANOCLAW_THREAD_IDLE_CEILING_MS` (60 s to 24 h). *Why:* sessions waiting on CI, a PR or a human were being killed at 30 minutes, but 24 hours let finished or abandoned sub-agent threads hold containers for a day. A killed thread restarts on its next message.
 - **Compaction handling** (`7f465036`, `a3df466b`): messages that arrive during auto-compaction get answered, a fresh session gets recent history backfilled, and the user sees a notice while compaction runs.
 - **A deleted transcript starts a fresh session** (`b329d78f`) instead of failing with "No conversation found" and dropping the message.
 - **OneCLI CA-directory fix** (`4692664c`). *Why:* a Docker race could create a directory where a certificate file belongs and block every container from starting.
 - **Host tests ignore the real `.env`** (`18b4294d`). *Why:* local settings were changing test results.
 
 ### Session tools
+- **`ncl sessions close --id <session>`** (`7e76edb7`): stops a session's container and archives the session. *Why:* stopping a sub-agent or thread left its container running until the idle limit. Agents can close only their own group's sessions, and never the one they're running in.
 - **`/clear-review`** (`2c51d4dc`): like `/clear`, but first exports the thread and has the fresh session save a handoff note, so nothing important is forgotten.
 - **`fix-agent-memory`** operator skill (`fc899c72`): repairs an agent whose memory files outgrew its context (symptom: endless "autocompact thrashing").
 
