@@ -600,8 +600,10 @@ class DockerHandle implements SessionHandle {
    * during termination), not a contract guarantee — see `SessionHandle.stop`.
    */
   async stop(reason: string): Promise<void> {
+    // fork: log once. The finish path calls stop() again as a teardown check; only the first call is news.
+    const alreadyStopping = this.#stopping;
     this.#stopping = true;
-    log.info('Stopping session container', { containerName: this.name, reason });
+    if (!alreadyStopping) log.info('Stopping session container', { containerName: this.name, reason });
     const grace = String(this.pendingSpec?.stopGraceSeconds ?? 1);
     try {
       this.cli.run(['stop', '-t', grace, this.name]);
