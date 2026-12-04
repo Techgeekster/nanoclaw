@@ -195,6 +195,19 @@ These are the easiest things to lose. If you rebuild the install, recreate them.
 
 **Maintenance.** The full procedure is in `.claude/skills/add-rtk/SKILL.md`, and removal is in `REMOVE.md`. If the agent image's default PATH ever changes, update the PATH line in each `settings.json`. Savings are shown by `rtk gain`.
 
+### Extra agent providers: Codex and Cursor (2026-12-03)
+
+**What it is.** The Codex (ChatGPT) and Cursor providers are installed next to Claude, using upstream's `/add-codex` and `/add-cursor` skills unchanged. Codex signs in with Tia's ChatGPT subscription and Cursor with Tia's Cursor account. Both sets of credentials are in OneCLI. All agent groups still run on Claude (checked in the central DB on 2026-12-03), and `.env` keeps `DEFAULT_AGENT_PROVIDER=claude`.
+
+**Why.** To compare other models and to serve as fallbacks when Claude is out of usage. The automatic fallback is not built yet: see `docs/plans/provider-fallback.md`.
+
+**How it's wired.**
+- Skill payload files copied into `src/providers/`, `src/provider-contracts/`, `setup/providers/` and `container/agent-runner/src/{providers,provider-contracts}/`, with `import './codex.js'` / `import './cursor.js'` added to the five barrels.
+- `@openai/codex@0.162.1` in `container/cli-tools.json`. `@cursor/sdk@1.0.28` (exact pin) in `container/agent-runner/package.json` and `bun.lock`.
+- The `codex` CLI is also installed globally on the host (under nvm's Node, currently 0.173.0). It is only used for the ChatGPT sign-in.
+- **Re-sign in:** `pnpm exec tsx setup/index.ts --step provider-auth codex` (or `cursor`), run in a real terminal, not with `!`. Cursor account keys expire after about 90 days.
+- **Use on a group:** `ncl groups config update --id <id> --provider codex|cursor`, then `ncl groups restart --id <id>`.
+
 ### Other runtime state
 - **Task models:** each task's model is stored on the task in the central DB.
 - **Container configs** (model, MCP servers, mounts, packages per agent) are in the central DB.
