@@ -29,3 +29,6 @@ import './community-portal/index.js';
 
 // Fork: provider usage monitor (usage_update telemetry, alerts, Discord topics).
 import '../provider-usage.js';
+
+// Fork: provider fallback (provider_blocked action, switch notices).
+import '../provider-fallback.js';

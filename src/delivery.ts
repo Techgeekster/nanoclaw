@@ -33,6 +33,7 @@ import { fanOutboundMessage } from './modules/cross-session-context/index.js';
 import { log } from './log.js';
 import { resolveTaskOrigin } from './task-origin-thread.js';
 import { labelTaskPost, taskPostLabel } from './task-post-label.js';
+import { tagFallbackReply } from './provider-fallback-core.js'; // fork: provider fallback
 import { normalizeOptions } from './channels/ask-question.js';
 import { clearOutbox, readOutboxFiles, withExistingMailboxSession } from './session-manager.js';
 import { pauseTypingRefreshAfterDelivery, setTypingAdapter } from './modules/typing/index.js';
@@ -568,12 +569,15 @@ async function deliverMessage(
       : taskLabel
         ? JSON.stringify(labelTaskPost(content, taskLabel))
         : msg.content;
+  // fork: provider fallback — tag replies sent while on a fallback provider.
+  const taggedContent =
+    content.type === 'ask_question' ? deliveredContent : tagFallbackReply(session, msg.channelType, deliveredContent);
   const platformMsgId = await deliveryAdapter.deliver(
     msg.channelType,
     msg.platformId,
     msg.threadId,
     msg.kind,
-    deliveredContent,
+    taggedContent,
     files,
     deliverInstance,
   );

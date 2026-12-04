@@ -1,0 +1,42 @@
+{
+  "_comment": "Model tier table for provider fallback (docs/plans/provider-fallback.md, approved by Tia 2026-12-03). Read by src/provider-fallback-config.ts at every container spawn; edits take effect on the next spawn. Codex has no 'max' effort: premium uses 'xhigh', its highest. codex.coding is the Plus/Pro coding-model column; it stays null until it is rebuilt from the live codex/models list and approved, and while it is null Codex is used for chat only.",
+  "tiers": ["light", "standard", "heavy", "premium"],
+  "aliases": { "haiku": "light", "sonnet": "standard", "opus": "heavy", "fable": "premium" },
+  "chatTier": "heavy",
+  "workTier": "standard",
+  "claude": {
+    "light": { "model": "haiku" },
+    "standard": { "model": "sonnet" },
+    "heavy": { "model": "opus" },
+    "premium": { "model": "fable" }
+  },
+  "codex": {
+    "chat": {
+      "light": { "model": "gpt-6-luna", "effort": "low" },
+      "standard": { "model": "gpt-6-luna", "effort": "medium" },
+      "heavy": { "model": "gpt-6-luna", "effort": "high" },
+      "premium": { "model": "gpt-6-luna", "effort": "xhigh" }
+    },
+    "coding": null
+  },
+  "cursor": {
+    "premium": {
+      "light": { "model": "claude-haiku-5-5" },
+      "standard": { "model": "claude-sonnet-5-5" },
+      "heavy": { "model": "claude-opus-5-5" },
+      "premium": { "model": "claude-fable-5-2" }
+    },
+    "gptFallback": {
+      "light": { "model": "gpt-6.2-sol", "effort": "low" },
+      "standard": { "model": "gpt-6.2-sol", "effort": "medium" },
+      "heavy": { "model": "gpt-6.2-sol", "effort": "high" },
+      "premium": { "model": "gpt-6.2-sol", "effort": "xhigh" }
+    },
+    "composer": {
+      "light": { "model": "composer-2.5", "speed": "fast" },
+      "standard": { "model": "composer-2.5" },
+      "heavy": { "model": "composer-2.5" },
+      "premium": { "model": "composer-2.5" }
+    }
+  }
+}

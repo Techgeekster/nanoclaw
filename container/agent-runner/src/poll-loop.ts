@@ -7,6 +7,15 @@ import {
   type MessageInRow,
 } from './db/messages-in.js';
 import { getUndeliveredMessages, writeMessageOut, type MessageOutRow } from './db/messages-out.js';
+// fork: provider fallback
+import {
+  checkProviderBlock,
+  isProviderBlockedError,
+  noteFollowUpPushed,
+  parkForProviderSwitch,
+  resolveTaskModel,
+  trackQueryInputs,
+} from './provider-fallback.js';
 import { clearStaleProcessingAcks } from './db/container-state.js';
 import { resolveDestinationThread } from './db/session-routing.js';
 import { touchHeartbeat } from './heartbeat.js';
@@ -253,6 +262,7 @@ export async function runPollLoop(config: PollLoopConfig): Promise<void> {
       log(`Pre-task script skipped ${skipped.length} task(s): ${skipped.map((s) => s.id).join(', ')}`);
     }
     // MODULE-HOOK:scheduling-pre-task:end
+    taskModel = resolveTaskModel(taskModel, config.providerName); // fork: tier names → this provider's model
 
     if (keep.length === 0) {
       log(`All ${normalMessages.length} non-command message(s) gated by script, skipping query`);
@@ -320,6 +330,12 @@ export async function runPollLoop(config: PollLoopConfig): Promise<void> {
         setContinuation(config.providerName, continuation);
       }
     } catch (err) {
+      // fork: provider fallback — the host restarts this session on the next
+      // provider; the batch stays pending and replays there.
+      if (isProviderBlockedError(err)) {
+        await parkForProviderSwitch(config.signal);
+        return;
+      }
       log(`Query error: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
 
       // Stale/corrupt continuation recovery: ask the provider whether
@@ -414,6 +430,7 @@ export async function processQuery(
 ): Promise<QueryResult> {
   // adoptTurn mutates routing in place; keep the caller's batch route intact.
   routing = { ...routing };
+  trackQueryInputs(initialBatchIds); // fork: provider fallback
   let queryContinuation: string | undefined;
   let done = false;
   let unwrappedNudged = false;
@@ -592,6 +609,7 @@ export async function processQuery(
         if (answering) queuedTurns.push(next);
         else adoptTurn(next);
         markCompleted(keptIds);
+        noteFollowUpPushed(keptIds); // fork: provider fallback
       } catch (err) {
         // Without this catch the rejection escapes the void IIFE and Node
         // terminates the container on unhandled-rejection. The initial-batch
@@ -664,6 +682,8 @@ export async function processQuery(
     for await (const event of query.events) {
       handleEvent(event, routing);
       touchHeartbeat();
+      // fork: provider fallback — a usage block is reported to the host and thrown (no notice, batch stays pending).
+      await checkProviderBlock(providerName, event, query);
 
       if (event.type === 'init') {
         queryContinuation = event.continuation;
@@ -797,7 +817,7 @@ export async function processQuery(
     // Freeze the queue before awaiting notices. Follow-ups have already been
     // acknowledged, so an abandoned queued turn cannot rely on redelivery.
     done = true;
-    const cancelled = endedForCommand || signal?.aborted;
+    const cancelled = endedForCommand || signal?.aborted || isProviderBlockedError(err); // fork: provider fallback
     const errMsg = err instanceof Error ? err.message : String(err);
     notifyExchangeComplete(onExchangeComplete, {
       prompt: archivePrompts[0] ?? initialPrompt,

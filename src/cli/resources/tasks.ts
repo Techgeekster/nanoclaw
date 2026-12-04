@@ -139,11 +139,15 @@ function taskId(args: Record<string, unknown>): string {
   return id;
 }
 
-/** Fable is the costliest model: an agent may only put a task on it with human approval. */
+/**
+ * Fable is the costliest model: an agent may only put a task on it with human
+ * approval. Fork (provider fallback): the gate covers the premium tier, which
+ * is Fable on Claude and the top model/effort on every other provider.
+ */
 function holdForFable(args: Record<string, unknown>): string | null {
   const model = args.model;
-  return typeof model === 'string' && /fable/i.test(model)
-    ? 'running a task on Fable requires explicit approval'
+  return typeof model === 'string' && /fable|premium/i.test(model)
+    ? 'running a task on Fable (the premium tier) requires explicit approval'
     : null;
 }
 
@@ -541,7 +545,7 @@ registerResource({
           name: 'model',
           type: 'string',
           description:
-            'Model for this task: haiku, sonnet, opus or fable (fable needs user approval when an agent asks). Omit to use the group model.',
+            'Model for this task: haiku, sonnet, opus or fable, or a tier (light, standard, heavy, premium) that resolves on whichever provider is running. fable/premium need user approval when an agent asks. Omit to use the group model.',
         },
         {
           name: 'group',
@@ -603,7 +607,8 @@ registerResource({
         {
           name: 'model',
           type: 'string',
-          description: 'New model: haiku, sonnet, opus or fable; "null"/"none" returns to the group model.',
+          description:
+            'New model: haiku, sonnet, opus, fable or a tier (light, standard, heavy, premium); "null"/"none" returns to the group model.',
         },
         {
           name: 'group',

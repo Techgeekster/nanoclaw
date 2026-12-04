@@ -30,6 +30,7 @@ import { unguarded } from './guard/index.js';
 import { log } from './log.js';
 import { getOwners } from './modules/permissions/db/user-roles.js';
 import { ensureUserDm } from './modules/permissions/user-dm.js';
+import { effectiveProviderForGroup } from './provider-fallback-core.js';
 import { usageMonitorGroups, usageTopicChannels } from './provider-usage-config.js';
 import { resolveTimezone } from './timezone.js';
 import type { Session } from './types.js';
@@ -406,6 +407,26 @@ export class ProviderUsageService {
     await this.updateTopics();
   }
 
+  /**
+   * Provider fallback switched a session of `agentGroupId` to `provider`:
+   * refresh the topic's "on <provider>" (serialized with usage updates).
+   * Only for groups that run the usage monitor.
+   */
+  setProvider(agentGroupId: string, provider: string): Promise<void> {
+    const run = this.queue.then(async () => {
+      if (!(await this.deps.allowedFolder(agentGroupId))) return;
+      const state = this.loadState();
+      if (state.provider === provider) return;
+      state.provider = provider;
+      this.saveState(state);
+      await this.updateTopics();
+    });
+    this.queue = run.catch(() => {});
+    return run.catch((err) => {
+      log.warn('provider-usage: provider update failed', { err: err instanceof Error ? err.message : String(err) });
+    });
+  }
+
   /** Bring every configured channel's topic up to date (rate-limited). */
   async updateTopics(): Promise<void> {
     const wanted = this.deps.topicChannelNames();
@@ -558,7 +579,7 @@ export class ProviderUsageService {
 
 // ── Production wiring ──
 
-async function sendOwnerDm(text: string): Promise<void> {
+export async function sendOwnerDm(text: string): Promise<void> {
   const adapter = getDeliveryAdapter();
   if (!adapter) throw new Error('no delivery adapter');
   for (const owner of await getOwners()) {
@@ -600,7 +621,10 @@ export const providerUsage = new ProviderUsageService({
     const group = await getAgentGroup(agentGroupId);
     return !!group && usageMonitorGroups().has(group.folder);
   },
-  providerOf: async (agentGroupId) => (await getContainerConfig(agentGroupId))?.provider || DEFAULT_AGENT_PROVIDER,
+  // Provider fallback: the provider the group's latest session actually runs on.
+  providerOf: async (agentGroupId) =>
+    effectiveProviderForGroup(agentGroupId) ??
+    ((await getContainerConfig(agentGroupId))?.provider || DEFAULT_AGENT_PROVIDER),
   sendOwnerDm,
   discordChannels,
   topicChannelNames: usageTopicChannels,

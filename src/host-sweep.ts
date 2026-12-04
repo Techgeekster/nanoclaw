@@ -134,10 +134,16 @@ export function startHostSweep(): void {
   registerReconcileEnqueue(feedEnqueue);
   armRuntimeWatch();
   void sweep();
+  // fork: provider fallback switch-back (no-op without fallback sessions).
+  void import('./provider-fallback-runtime.js')
+    .then((m) => running && m.startProviderFallbackSweep())
+    .catch((err) => log.warn('Provider fallback sweep unavailable', { err }));
 }
 
 export function stopHostSweep(): void {
   running = false;
+  // fork: provider fallback
+  void import('./provider-fallback-runtime.js').then((m) => m.stopProviderFallbackSweep()).catch(() => {});
   registerReconcileEnqueue(null);
   const stoppingWatch = runtimeWatch;
   runtimeWatch = null;

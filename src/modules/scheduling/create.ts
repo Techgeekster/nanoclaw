@@ -8,8 +8,12 @@ import { parseZonedToUtc } from '../../timezone.js';
 
 export const MAX_DAILY_FIRES = 4;
 
-/** Models a task may name with --model. */
-export const TASK_MODELS = ['haiku', 'sonnet', 'opus', 'fable'];
+/**
+ * Models a task may name with --model. Fork (provider fallback): the tier
+ * names resolve to the effective provider's model in the container
+ * (config/model-tiers.json); haiku/sonnet/opus/fable stay as aliases.
+ */
+export const TASK_MODELS = ['haiku', 'sonnet', 'opus', 'fable', 'light', 'standard', 'heavy', 'premium'];
 
 const RECURRENCE_LIMIT_WARNING =
   'Warning: this task has not been scheduled. Frequent running tasks consume the ' +

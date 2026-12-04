@@ -92,6 +92,7 @@ import {
 } from './session-manager.js';
 import type { AgentGroup, Session } from './types.js';
 import { usageMonitorContainerEnv } from './provider-usage-config.js';
+import { applyProviderFallbackAtSpawn, providerFallbackContainerEnv } from './provider-fallback-core.js'; // fork: provider fallback
 
 /**
  * Docker defaults /dev/shm to 64m, which silently short-writes past that size.
@@ -458,7 +459,12 @@ async function spawnContainer(session: Session): Promise<void> {
   // Materialize container.json from DB — writes fresh file and returns
   // the config object, threaded through provider resolution, buildMounts,
   // and buildContainerArgs so we don't re-read.
-  const containerConfig = await materializeContainerJson(agentGroup.id);
+  // fork: provider fallback — a session of a fallback-enabled group may run on the next unblocked provider.
+  const containerConfig = applyProviderFallbackAtSpawn(
+    session,
+    agentGroup,
+    await materializeContainerJson(agentGroup.id),
+  );
 
   const providerName = resolveProviderName(session.agent_provider, containerConfig.provider);
   await initGroupFilesystem(agentGroup, { provider: providerName });
@@ -1422,6 +1428,7 @@ export function composeSessionSpec(input: ComposeSessionSpecInput): SessionSpec 
     TZ: containerConfig.timezone ?? TIMEZONE,
     ...mailboxEnvironment,
     ...usageMonitorContainerEnv(agentGroup.folder), // fork: provider usage monitor
+    ...providerFallbackContainerEnv(session.id), // fork: provider fallback
   };
   // The contributed lane (ContainerSpec.contributedEnv): registry-sourced env,
   // exempt from the credential-NAME check and still refused credential VALUES.

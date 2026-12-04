@@ -98,11 +98,13 @@ Ruby's main conversations stay small. Anything large (writing code, reviews, res
 - **Task posts land in the thread the work started in** and are prefixed with the task's name, e.g. `[monitor pr 292] CI green`. Both behaviours are fork changes (see section 8).
 
 ### Model and cost policy
-- **Ruby** runs on Opus because orchestration needs judgment.
-- **Sub-agents** default to Sonnet. An agent can name a different model for a sub-agent.
-- **Tasks** can choose `--model haiku|sonnet|opus`. Watchers and backups use Haiku, research and briefings use Sonnet.
-- **Fable** (the most expensive model) is blocked for sub-agents and tasks unless Tia approves it.
-- **rtk** shrinks command output before agents read it (section 7).
+- Models are chosen by **tier**: *light* (lookups, searches, summaries, checks), *standard* (the default: code, reviews), *heavy* (complex architecture, security, migrations, a bug standard failed) and *premium* (only when Tia says so). On Claude these are Haiku, Sonnet, Opus and Fable. `haiku`/`sonnet`/`opus`/`fable` still work as names for the tiers.
+- **Ruby** runs at the *heavy* tier (Opus on Claude) because orchestration needs judgment.
+- **Sub-agents** default to *standard*. An agent can name a different tier for a sub-agent.
+- **Tasks** can choose `--model light|standard|heavy|premium` (or `haiku|sonnet|opus|fable`). Watchers and backups use light, research and briefings use standard.
+- **Premium** (Fable on Claude) is blocked for sub-agents and tasks unless Tia approves it, on every provider.
+- **Provider fallback:** when Claude is out of usage, Ruby keeps working on Codex, then Cursor (section 7).
+- **rtk** shrinks command output before agents read it, on Claude, Codex and Cursor (section 7).
 - **Autocompact at 400k tokens**, so long sessions don't keep losing detail (section 7).
 
 ### The PawSavvy software workflow
@@ -181,6 +183,7 @@ These are the easiest things to lose. If you rebuild the install, recreate them.
 | `NANOCLAW_ABSOLUTE_CEILING_MS` | `3000000` (50 min) | The host kills a container after this long with no agent activity (default 30 min). Long test runs and e2e waits look idle, and on 2026-12-03 six PawSavvy workers were killed mid-task at 30 min. Tia chose 50. |
 | `USAGE_MONITOR_GROUPS` | `dm-with-tia` | Agent groups whose containers report Claude and ChatGPT usage (see "Usage monitor" below). (2026-12-03) |
 | `USAGE_TOPIC_CHANNELS` | `general,paw-savvy,home-assistant` | Discord channels whose topic shows live usage. The bot wired to each channel needs Manage Channels there. (2026-12-03) |
+| `PROVIDER_FALLBACK_GROUPS` | `dm-with-tia` | Agent groups that switch to Codex, then Cursor, when Claude is out of usage (see "Provider fallback" below). Empty means off. (2026-12-03) |
 
 ### rtk: compressed command output for agents (2026-12-03)
 
@@ -192,9 +195,10 @@ These are the easiest things to lose. If you rebuild the install, recreate them.
 1. **Binary:** the open-source `rtk-oss` build, v1.2.1, static Linux, checksum-verified, at `~/.local/share/nanoclaw-tools/rtk/rtk`. Its telemetry is off by default. The version is pinned and was at least 3 days old when installed, matching the project's supply-chain rule for npm packages.
 2. **Allowlist:** `~/.config/nanoclaw/mount-allowlist.json` allows only that folder, read-only.
 3. **Mount:** each group's container config mounts it at `/workspace/extra/rtk` (`ncl groups config add-mount … --container rtk --ro`). NanoClaw only allows extra mounts under `/workspace/extra/`.
-4. **Settings:** each group's `data/v2-sessions/<group-id>/.claude-shared/settings.json` has two additions:
+4. **Claude settings:** each group's `data/v2-sessions/<group-id>/.claude-shared/settings.json` has two additions:
    - `/workspace/extra/rtk` at the front of `env.PATH`. The hook rewrites `git status` into `rtk git status`, so `rtk` must be found by name.
    - A `PreToolUse` hook on Bash: `test -x /workspace/extra/rtk/rtk && exec /workspace/extra/rtk/rtk hook claude; exit 0`. If the binary is missing, the hook does nothing and commands run normally.
+5. **Codex and Cursor** (2026-12-03, `container/agent-runner/src/provider-fallback.ts`): when a container starts on Codex or Cursor and rtk is mounted, the agent-runner puts `/workspace/extra/rtk` first on `PATH` and adds the same guarded hook: a `PreToolUse` entry on `Bash` in `~/.codex/hooks.json` (`rtk hook codex`), or a `preToolUse` entry on `Shell` in `~/.cursor/hooks.json` (`rtk hook cursor`). These are the shapes `rtk init --codex` and `rtk init --agent cursor` write. The providers' own hook writers keep entries they don't own, so nothing in the Codex or Cursor skill payload changed.
 
 **Maintenance.** The full procedure is in `.claude/skills/add-rtk/SKILL.md`, and removal is in `REMOVE.md`. If the agent image's default PATH ever changes, update the PATH line in each `settings.json`. Savings are shown by `rtk gain`.
 
@@ -210,11 +214,38 @@ These are the easiest things to lose. If you rebuild the install, recreate them.
 - **Hooks in upstream files:** one line each in `src/container-runner.ts` (container env), `src/modules/index.ts` (import) and `container/agent-runner/src/index.ts` (start).
 - **Why `/usage` and not an API:** Claude's built-in warnings come only at 90% for the 5-hour window, and calling the usage endpoint directly would mean handling gateway credentials outside Claude Code. `/usage` output is display text, so a Claude Code update could break the parser. If it does, the monitor logs a warning and skips Claude.
 
+### Provider fallback: Claude → Codex → Cursor (2026-12-03)
+
+**What it is.** When Ruby can't use Claude because of a usage limit, the same conversation continues on Codex (ChatGPT subscription). If Codex is also out, it continues on Cursor: first the Anthropic models billed through Cursor, then `composer-2.5` once Cursor's premium usage is out too. Each provider is used again as soon as its usage resets. Every switch and every return is announced in Tia's DM, and replies sent on a fallback end with a small `(via Codex · gpt-6-luna)` tag.
+
+**Why.** Tia wants Ruby to keep working when the Claude 5-hour or weekly window runs out. Design and decisions: `docs/plans/provider-fallback.md`.
+
+**What triggers it.** Only usage problems: Claude rate-limit and out-of-credits rejections and API overload (529); Codex rate-limit or quota errors; Cursor usage-limit errors. Auth errors, tool errors and timeouts never switch providers.
+
+**How it works.**
+- **Container** (`container/agent-runner/src/provider-fallback.ts`): on a usage block it sends the host a `provider_blocked` system message (provider, reset time if known, the message ids it was answering) and leaves those messages pending. No failure notice is posted.
+- **Host** (`src/provider-fallback.ts`, `-core.ts`, `-runtime.ts`, `-config.ts`): records the block in `data/provider-fallback.json` (until the provider's reset; without one, 15 minutes, doubling up to 2 hours), then restarts only that session. At spawn it picks the first unblocked provider in the chain and passes the provider, model and effort to the container as env vars. The group's `container.json` is never changed. The pending message replays on the new provider.
+- **Conversation:** each provider keeps its own thread per session. A switch to Codex or Cursor starts that provider fresh with the last 20 messages of history. Going back to Claude resumes Claude's own thread.
+- **Switching back:** every 60 seconds the host checks whether a better provider has reopened. A session on a fallback is stopped only when it is idle (never mid-turn), and its next message starts on the better provider.
+- **Everything blocked:** one message in the chat, "All providers are out of usage until <time>. Your message is queued and will run then." The message is held until the earliest reset.
+- **ChatGPT plan** (from the usage monitor's saved snapshot): on Go (Tia's current plan) or an unknown plan, Codex is used only for Ruby's own chats; scheduled tasks and sub-agent sessions skip Codex and go to Cursor. On Plus or Pro, Codex also covers tasks, but only once the Codex coding column in `config/model-tiers.json` has been filled and approved. Until then Plus/Pro behave like Go.
+- **Model tiers** (`config/model-tiers.json`): every provider maps light/standard/heavy/premium to a model. Codex uses `gpt-6-luna` with effort low/medium/high/xhigh (`xhigh` is Codex's highest; it has no `max`). Cursor uses `claude-haiku-5-5` / `claude-sonnet-5-5` / `claude-opus-5-5` / `claude-fable-5-2`, then `composer-2.5`. If Cursor says one of those models is unavailable, that tier uses `gpt-6.2-sol` for 24 hours. Ruby's own conversation runs at *heavy*, tasks and sub-agent sessions at *standard* unless the task names a tier.
+- **Usage topic:** the `on <provider>` part of the channel topic shows the provider Ruby's latest session runs on.
+- **Hooks in upstream files** (one or two lines each, marked `fork: provider fallback`): `src/container-runner.ts` (spawn override, container env), `src/delivery.ts` (reply tag), `src/host-sweep.ts` (start/stop the switch-back check), `src/modules/index.ts` (import), `container/agent-runner/src/index.ts` (config override, startup, system-prompt note), `container/agent-runner/src/poll-loop.ts` (block check, keep the batch pending, task tier resolution). Tier names were added to `TASK_MODELS` in `src/modules/scheduling/create.ts`, and the Fable approval hold in `src/cli/resources/tasks.ts` now also holds `premium`.
+
+**Testing without a real limit.** `pnpm exec tsx scripts/provider-block.ts set claude --minutes 30` blocks Claude in the registry (`show` lists blocks and sessions, `clear claude` or `clear all` undoes it). The host's 60-second check then stops an idle Ruby session, and its next message starts on Codex. Clearing the block brings it back the same way.
+
+**Known limits.**
+- Codex reads its model and effort from `config.toml` at startup, so a task's tier on Codex can't change per run. With Go this never matters, because tasks don't run on Codex.
+- Cursor ignores effort and speed, so the light tier's "fast" Composer and the GPT fallback's effort are not sent to Cursor.
+- The Fable approval gate for sub-agents exists only on Claude. Cursor's native sub-agents are not gated (that would mean editing the Cursor skill payload). Codex has no sub-agents.
+- A follow-up message pushed into a turn that then hits the limit is re-claimed for replay, but if the host already recorded it as done it is not replayed.
+
 ### Extra agent providers: Codex and Cursor (2026-12-03)
 
 **What it is.** The Codex (ChatGPT) and Cursor providers are installed next to Claude, using upstream's `/add-codex` and `/add-cursor` skills unchanged. Codex signs in with Tia's ChatGPT subscription and Cursor with Tia's Cursor account. Both sets of credentials are in OneCLI. All agent groups still run on Claude (checked in the central DB on 2026-12-03), and `.env` keeps `DEFAULT_AGENT_PROVIDER=claude`.
 
-**Why.** To compare other models and to serve as fallbacks when Claude is out of usage. The automatic fallback is not built yet: see `docs/plans/provider-fallback.md`.
+**Why.** To compare other models and to serve as fallbacks when Claude is out of usage. The automatic fallback is described under "Provider fallback" above.
 
 **How it's wired.**
 - Skill payload files copied into `src/providers/`, `src/provider-contracts/`, `setup/providers/` and `container/agent-runner/src/{providers,provider-contracts}/`, with `import './codex.js'` / `import './cursor.js'` added to the five barrels.
@@ -227,6 +258,7 @@ These are the easiest things to lose. If you rebuild the install, recreate them.
 - **Task models:** each task's model is stored on the task in the central DB.
 - **Container configs** (model, MCP servers, mounts, packages per agent) are in the central DB.
 - **Upgrade marker** `data/upgrade-state.json`: see section 9.
+- **Provider blocks** `data/provider-fallback.json`: which providers are blocked until when, which provider each Ruby session last ran on, and notice bookkeeping. Safe to delete; it rebuilds itself.
 
 ---
 
@@ -251,6 +283,8 @@ Each entry gives the commit(s) and the reason. Run `git log upstream/main..main`
 - **Sub-agents default to Sonnet**, and an agent can choose a sub-agent's model (`59644229`, `7f465036`).
 - **Fable needs approval** for sub-agents and tasks (`be9747cc`, `587324f0`). An agent asking for it triggers an approval card.
 - **Agents can request their own model or provider change** with admin approval (`afc9e05a`), the same flow as `install_packages`.
+- **Provider fallback** (`src/provider-fallback*.ts`, `container/agent-runner/src/provider-fallback.ts`, `config/model-tiers.json`): Claude → Codex → Cursor when a provider is out of usage, with switch notices, a reply tag and automatic return (section 7). *Why:* Ruby kept stopping when the Claude window ran out.
+- **Model tiers** (`light|standard|heavy|premium`) for `ncl tasks --model`, resolved per provider; the Fable approval hold also covers `premium`.
 
 ### Reliability
 - **24-hour idle limit for chat-thread sessions** instead of 30 minutes (`1dafc0af`). *Why:* sessions waiting on CI, a PR or a human were being killed.

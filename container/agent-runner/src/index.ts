@@ -46,6 +46,7 @@ import { registerProviderMemorySessionHook } from './provider-contracts/realize.
 import type { McpServerConfig } from './providers/types.js';
 import { runPollLoop } from './poll-loop.js';
 import { startUsageMonitor } from './usage-monitor.js'; // fork: provider usage monitor
+import { applyProviderFallback, prepareProviderFallback, withFallbackNote } from './provider-fallback.js'; // fork: provider fallback
 
 function log(msg: string): void {
   console.error(`[agent-runner] ${msg}`);
@@ -54,10 +55,11 @@ function log(msg: string): void {
 const CWD = '/workspace/agent';
 
 async function main(): Promise<void> {
-  const config = loadConfig();
+  const config = applyProviderFallback(loadConfig()); // fork: provider fallback (per-session provider override)
   const providerName = requireProviderName(config.provider);
   const mailbox = getAgentMailbox();
   await mailbox.start(await readMailboxContext());
+  prepareProviderFallback(providerName); // fork: fresh thread on a new fallback switch + rtk hooks for Codex/Cursor
 
   log(`Starting v2 agent-runner (provider: ${providerName})`);
 
@@ -75,10 +77,10 @@ async function main(): Promise<void> {
   // with every instruction source inlined, no imports. Memory is supplied
   // separately by each provider's native lifecycle hook.
   const taskId = getTaskSeriesId();
-  const instructions = buildSystemPromptAddendum(
-    config.assistantName || undefined,
-    taskId ? { kind: 'task', taskId } : { kind: 'chat' },
-  );
+  const instructions = withFallbackNote(
+    buildSystemPromptAddendum(config.assistantName || undefined, taskId ? { kind: 'task', taskId } : { kind: 'chat' }),
+    providerName,
+  ); // fork: provider fallback — say which provider/model this session runs on
 
   // Discover additional directories mounted at /workspace/extra/*
   const additionalDirectories: string[] = [];
