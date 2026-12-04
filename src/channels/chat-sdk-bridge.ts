@@ -1614,7 +1614,8 @@ function gatewayTokenMatches(header: string | string[] | undefined, botToken: st
  */
 const INTERACTION_CALLBACK_TIMEOUT_MS = 10_000;
 
-async function handleForwardedEvent(
+// fork: exported for chat-sdk-bridge-gateway-interaction.test.ts.
+export async function handleForwardedEvent(
   body: string,
   adapter: GatewayAdapter,
   botToken: string | undefined,
@@ -1632,15 +1633,7 @@ async function handleForwardedEvent(
     const interaction = event.data;
     // type 3 = MessageComponent (button/select)
     if (interaction.type === 3) {
-      const rawCustomId = (interaction.data as Record<string, unknown>)?.custom_id as string;
-      // The Discord adapter encodes the component custom_id as
-      // `${button.id}\n${button.value}` (see encodeDiscordCustomId in
-      // @chat-adapter/discord). Split the value suffix off before parsing so
-      // the button id — `ncq:<questionId>:<index>` — is read cleanly. Without
-      // this, `tail` picks up the trailing "\n<index>" and no option resolves.
-      const newlineIdx = rawCustomId?.indexOf('\n') ?? -1;
-      const customId = newlineIdx === -1 ? rawCustomId : rawCustomId.slice(0, newlineIdx);
-      const encodedValue = newlineIdx === -1 ? undefined : rawCustomId.slice(newlineIdx + 1);
+      const customId = (interaction.data as Record<string, unknown>)?.custom_id as string;
       // In guilds the clicker is at interaction.member.user; in DMs it's interaction.user directly.
       const user =
         ((interaction.member as Record<string, unknown>)?.user as Record<string, string> | undefined) ??
