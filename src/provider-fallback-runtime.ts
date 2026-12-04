@@ -10,6 +10,7 @@ import { getAgentGroup } from './db/agent-groups.js';
 import { getContainerConfig } from './db/container-configs.js';
 import { setStopIntent, shadowWrite } from './db/coordination.js';
 import { getSession } from './db/sessions.js';
+import { startClaudeUsagePoller, stopClaudeUsagePoller } from './provider-usage-claude.js';
 import { log } from './log.js';
 import { loadModelTiers } from './provider-fallback-config.js';
 import {
@@ -130,6 +131,7 @@ export async function sweepProviderFallback(deps: SweepDeps = defaultDeps): Prom
 let timer: NodeJS.Timeout | null = null;
 
 export function startProviderFallbackSweep(): void {
+  startClaudeUsagePoller(); // fork: host-side Claude /usage (see provider-usage-claude.ts)
   if (timer) return;
   timer = setInterval(() => {
     void sweepProviderFallback().catch((err) =>
@@ -140,6 +142,7 @@ export function startProviderFallbackSweep(): void {
 }
 
 export function stopProviderFallbackSweep(): void {
+  stopClaudeUsagePoller();
   if (timer) clearInterval(timer);
   timer = null;
 }

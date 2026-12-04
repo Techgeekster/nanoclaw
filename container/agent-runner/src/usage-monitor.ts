@@ -267,7 +267,11 @@ async function collectClaude(): Promise<ClaudeUsage | null> {
       return null;
     }
     const parsed = parseClaudeUsage(text);
-    if (!parsed) log('claude /usage text did not match the expected format');
+    if (!parsed) {
+      // Show the shape so the parser can be fixed; emails are scrubbed.
+      const excerpt = text.slice(0, 400).replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, '<email>').replace(/\s+/g, ' ');
+      log(`claude /usage text did not match the expected format: ${JSON.stringify(excerpt)}`);
+    }
     return parsed;
   } finally {
     clearTimeout(timer);
@@ -319,7 +323,9 @@ export function startUsageMonitor(env: NodeJS.ProcessEnv = process.env): void {
     runUsageCheck({
       now: Date.now,
       store,
-      collectClaude,
+      // Claude usage is collected on the host: in here /usage can't see the
+      // subscription (gateway stand-in token) and prints a cost summary.
+      collectClaude: async () => null,
       collectChatgpt,
       send: (payload) =>
         writeMessageOut({
