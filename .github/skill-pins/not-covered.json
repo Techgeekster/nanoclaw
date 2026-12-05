@@ -8,6 +8,12 @@
       "why": "installs whatever version is newest; pin an exact version so it can be tracked"
     },
     {
+      "pin": "node:22.12.0-alpine",
+      "kind": "container image (Dockerfile FROM)",
+      "source": ".claude/skills/add-ha-bridge/payload/Dockerfile",
+      "why": "a base image; Dependabot's docker ecosystem could read a Dockerfile, not configured"
+    },
+    {
       "pin": "rust:1.93.0-alpine",
       "kind": "container image (Dockerfile FROM)",
       "source": ".claude/skills/add-iron-proxy/assets/managed-proxy.Dockerfile",

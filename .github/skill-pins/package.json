@@ -162,7 +162,8 @@
     "@openai/codex": {
       "version": "0.169.0",
       "sources": [
-        ".claude/skills/add-codex/SKILL.md nc:json-merge"
+        ".claude/skills/add-codex/SKILL.md nc:json-merge",
+        "container/cli-tools.json"
       ]
     },
     "@opencode-ai/sdk": {
