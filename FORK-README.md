@@ -189,7 +189,9 @@ These are the easiest things to lose. If you rebuild the install, recreate them.
 
 **What it is.** [rtk](https://github.com/rtk-ai/rtk) sits in front of every Bash command an agent runs and shrinks the output before the model reads it. For example, a 300-line `npm test` log becomes the failures and a summary, and `git status` becomes a compact list. rtk is a plain program, not an AI, so it costs nothing to run.
 
-**Why we use it.** Industry practice (DoorDash reported a 98% cut in search-grounding costs this way) is to do the cheap fetching and filtering *without* an LLM and give the model only the distilled result. For this install, most tokens go on command output from PawSavvy workers running builds, tests and git. rtk claims 60–90% less command output. A check of the real savings is scheduled for 2026-12-05.
+**Why we use it.** Industry practice (DoorDash reported a 98% cut in search-grounding costs this way) is to do the cheap fetching and filtering *without* an LLM and give the model only the distilled result. For this install, most tokens go on command output from PawSavvy workers running builds, tests and git. rtk claims 60–90% less command output.
+
+**First check (2026-12-05).** Over its first two days the hook rewrote 875 of 3,565 Bash calls (25%), mostly `grep`, `git`, `ls` and file reads, with no PATH or hook failures. The error rate on rewritten commands was ordinary: the failures we looked at were missing folders, `grep` with no match and `gh` not logged in, not rtk. Token savings couldn't be measured yet, because each container kept rtk's stats in its home folder, which is deleted when the container exits.
 
 **How it's wired** (all three agents):
 1. **Binary:** the open-source `rtk-oss` build, v1.2.1, static Linux, checksum-verified, at `~/.local/share/nanoclaw-tools/rtk/rtk`. Its telemetry is off by default. The version is pinned and was at least 3 days old when installed, matching the project's supply-chain rule for npm packages.
@@ -198,9 +200,10 @@ These are the easiest things to lose. If you rebuild the install, recreate them.
 4. **Claude settings:** each group's `data/v2-sessions/<group-id>/.claude-shared/settings.json` has two additions:
    - `/workspace/extra/rtk` at the front of `env.PATH`. The hook rewrites `git status` into `rtk git status`, so `rtk` must be found by name.
    - A `PreToolUse` hook on Bash: `test -x /workspace/extra/rtk/rtk && exec /workspace/extra/rtk/rtk hook claude; exit 0`. If the binary is missing, the hook does nothing and commands run normally.
+   - `RTK_DB_PATH=/home/node/.claude/rtk/history.db`, so rtk's savings stats survive container exits (that folder is the group's `.claude-shared`, read from the host at `data/v2-sessions/<group-id>/.claude-shared/rtk/history.db`), and `RTK_SUPPRESS_HOOK_WARNING=1`, which keeps rtk's "no hook installed" warning out of command output. (Added 2026-12-05.)
 5. **Codex and Cursor** (2026-12-03, `container/agent-runner/src/provider-fallback.ts`): when a container starts on Codex or Cursor and rtk is mounted, the agent-runner puts `/workspace/extra/rtk` first on `PATH` and adds the same guarded hook: a `PreToolUse` entry on `Bash` in `~/.codex/hooks.json` (`rtk hook codex`), or a `preToolUse` entry on `Shell` in `~/.cursor/hooks.json` (`rtk hook cursor`). These are the shapes `rtk init --codex` and `rtk init --agent cursor` write. The providers' own hook writers keep entries they don't own, so nothing in the Codex or Cursor skill payload changed.
 
-**Maintenance.** The full procedure is in `.claude/skills/add-rtk/SKILL.md`, and removal is in `REMOVE.md`. If the agent image's default PATH ever changes, update the PATH line in each `settings.json`. Savings are shown by `rtk gain`.
+**Maintenance.** The full procedure is in `.claude/skills/add-rtk/SKILL.md`, and removal is in `REMOVE.md`. If the agent image's default PATH ever changes, update the PATH line in each `settings.json`. Run the **`/rtk-check`** skill for a health and savings report per agent (`.claude/skills/rtk-check/`); it also explains how to keep savings data across container restarts.
 
 ### Usage monitor: alerts and channel topics (2026-12-03)
 
@@ -315,6 +318,7 @@ Each entry gives the commit(s) and the reason. Run `git log upstream/main..main`
 | `pr-screenshots` | container | Added 2026-12-04. Uploads PR screenshots through the GitHub API to an orphan `screenshots/<head-branch>` branch (with its own `vercel.json` that disables deploys) and prints markdown image lines for the PR body. `cleanup.sh` deletes branches 30 days after their PR merges or closes. Why: ClickUp's storage filled up (`GBUSED_005`), so screenshots couldn't be uploaded there; Ruby's `templates/code-task.md` now uses this skill instead of ClickUp. |
 | `frontend-engineer` (changed) | container | Stricter visual verification: zero console errors and warnings; desktop light/dark, tablet and mobile-dark screenshots |
 | `add-ha-bridge` | operator | Lets agents run Home Assistant websocket-only commands (registry, repairs, dashboards) through OneCLI |
+| `rtk-check` | operator | Read-only rtk report: wiring, rewrite rate, error rates, measured savings, and commands rtk leaves alone |
 | `add-rtk` (fixed) | operator | rtk setup (section 7); upstream's version mounted to a path NanoClaw rejects |
 | `pawsavvy-workflows`, `delegating-work`, `memory-maintenance` | Ruby only (`data/v2-sessions/<ruby-id>/.claude-shared/skills/`, not in git) | Moved out of Ruby's always-loaded context on 2026-12-03, text unchanged, so Codex's 32 KB `AGENTS.md` cap stops dropping NanoClaw's own sections and every turn costs fewer tokens. Her rules went from 26 KB to 7.4 KB, and `memory/system/definition.md` from 6.2 KB to a 1.6 KB summary; both point to the skills. Backups: `data/backups/ruby-2026-12-03/`. Keep her rules under ~9 KB. |
 | `fix-agent-memory` | operator | See "Session tools" |
