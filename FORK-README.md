@@ -312,6 +312,7 @@ Each entry gives the commit(s) and the reason. Run `git log upstream/main..main`
 | `test-envs` | container | How agents use `ncl test-envs` |
 | `clear-review` | container | The fresh-session half of `/clear-review` |
 | `email-organizer`, `finance-organizer`, `jobs-organizer`, `pet-services-organizer`, `drive-backup` | container | Personal organizer workflows and Google Drive backups |
+| `pr-screenshots` | container | Added 2026-12-04. Uploads PR screenshots through the GitHub API to an orphan `screenshots/<head-branch>` branch (with its own `vercel.json` that disables deploys) and prints markdown image lines for the PR body. `cleanup.sh` deletes branches 30 days after their PR merges or closes. Why: ClickUp's storage filled up (`GBUSED_005`), so screenshots couldn't be uploaded there; Ruby's `templates/code-task.md` now uses this skill instead of ClickUp. |
 | `frontend-engineer` (changed) | container | Stricter visual verification: zero console errors and warnings; desktop light/dark, tablet and mobile-dark screenshots |
 | `add-ha-bridge` | operator | Lets agents run Home Assistant websocket-only commands (registry, repairs, dashboards) through OneCLI |
 | `add-rtk` (fixed) | operator | rtk setup (section 7); upstream's version mounted to a path NanoClaw rejects |
