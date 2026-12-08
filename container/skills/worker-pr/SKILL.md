@@ -40,7 +40,7 @@ Everything you print stays in your context. Redirect noisy commands to a file (`
 6. **E2E:** run exactly the specs the brief lists, the way the repo rules say (some changes need a local stack).
 7. **Commit and push** (no force-push after review starts). Commit messages and the PR body follow the repo rules, including what issue line is or isn't allowed.
 8. **Pre-push review in a fresh context:** a subagent (or `/code-review high`) gets only the brief's change section and your draft PR body, never your reasoning. It must also answer: does this add a second implementation of an existing building block, or fix one instance of a pattern while its siblings keep the bug? Fix every finding; dismiss one only if a second fresh pass agrees, and list dismissals in the PR.
-9. **Open the PR** against the base branch, then hand it to the `monitor-pr` skill. As soon as the verifier's status is its only remaining blocker, stop.
+9. **Open the PR** against the base branch, then hand it to the `monitor-pr` skill. Never end your turn while CI is running, a bot review is pending, or any review thread has no reply from you: wait in the foreground (`until <check>; do sleep 30; done`) and answer every thread (fix it, or explain with file:line evidence; a repo-rule violation is always fixed). Stop only when the verifier's status is the only remaining blocker.
 10. **Clean up:** delete screenshots and other scratch files; keep the work directory only if a follow-up is expected.
 
 ## PR body

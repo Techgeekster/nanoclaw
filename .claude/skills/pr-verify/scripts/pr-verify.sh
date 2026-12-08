@@ -68,27 +68,33 @@ while read -r glob; do
 done < <(jq -r '.forbidNewFiles[]?' <<<"$CFG")
 
 # 4b. Building blocks with a single home: the PR may not add a matching line outside it.
-while IFS=$'\t' read -r name pattern allowed; do
+while IFS=$'\x1f' read -r name pattern allowed; do
   [ -z "$name" ] && continue
-  hits=$(git diff -U0 "origin/$BASE...$SHA" | awk -v allowed="$allowed" '
+  hits=$(git diff -U0 "origin/$BASE...$SHA" | awk '
     /^\+\+\+ b\// { file = substr($0, 7); next }
-    /^\+/ && !/^\+\+\+/ { print file "\t" substr($0, 2) }' | grep -P -- "\t.*($pattern)" | grep -vP -- "^($allowed)" | cut -f1 | sort -u | tr '\n' ' ')
+    /^\+/ && !/^\+\+\+/ { print file "\t" substr($0, 2) }' | grep -P -- "\t.*($pattern)" | grep -vP -- "^($allowed)\t" | cut -f1 | sort -u | tr '\n' ' ')
   [ -z "$hits" ] && pass "single home: $name" || fail "adds another $name outside its home: $hits"
-done < <(jq -r '.singleHome[]? | [.name, .pattern, .allowedPaths] | @tsv' <<<"$CFG")
+done < <(jq -r '
+  # allowedPaths: an array of globs (** any depth, * one segment) or one regex string.
+  def glob2re: gsub("\\."; "\\.") | gsub("\\*\\*/"; "\u0001") | gsub("\\*\\*"; "\u0002")
+    | gsub("\\*"; "[^/]*") | gsub("\u0001"; "(.*/)?") | gsub("\u0002"; ".*");
+  .singleHome[]? | [.name, .pattern,
+    (.allowedPaths | if type == "array" then (if length == 0 then "(?!x)x" else map(glob2re) | join("|") end)
+                     else (. // "(?!x)x") end)] | join("\u001f")' <<<"$CFG")
 
 # 5. PR body patterns.
 body=$(jq -r .body <<<"$pr_json")
-while IFS=$'\t' read -r pat why; do
+while IFS=$'\x1f' read -r pat why; do
   [ -z "$pat" ] && continue
   if grep -qP -- "$pat" <<<"$body"; then fail "PR body: $why"; else pass "PR body: no $why"; fi
-done < <(jq -r '.forbidBodyPatterns[]? | [.pattern, .why] | @tsv' <<<"$CFG")
+done < <(jq -r '.forbidBodyPatterns[]? | [.pattern, .why] | join("\u001f")' <<<"$CFG")
 
 # 6. Local checks, run against the PR head.
-while IFS=$'\t' read -r name cmd; do
+while IFS=$'\x1f' read -r name cmd; do
   [ -z "$name" ] && continue
   log="$LOGDIR/${name//[^A-Za-z0-9_-]/_}.log"
   BASE_REF="origin/$BASE" bash -c "$cmd" >"$log" 2>&1 && pass "$name" || fail "$name (log: $log)"
-done < <(jq -r '(.setup // [] | map({name: "setup", run: .})) + (.checks // []) | .[] | [.name, .run] | @tsv' <<<"$CFG")
+done < <(jq -r '(.setup // [] | map({name: "setup", run: .})) + (.checks // []) | .[] | [.name, .run] | join("\u001f")' <<<"$CFG")
 
 # Summary.
 echo "PR #$PR $HEAD @ ${SHA:0:7} -> $BASE"

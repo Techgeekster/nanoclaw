@@ -45,7 +45,7 @@ The config comes from `origin/<base>`, never from the PR head, so a PR cannot ch
 The script covers the mechanical checks. Making sure the worker followed the rules is the verifier's job, not the worker's. Before `--merge`, read the diff and answer each of these in the merge note:
 
 1. **Scope:** does it do what the issue asks, and nothing else?
-2. **Reuse:** does it add a component, service, directive, helper or style that does the job of an existing one? List every new one and name the existing building block you checked it against (the repo's `.consolidation-audit.json` lists them). A second implementation of a building block blocks the merge, however different the code looks: send it back to be built on the shared one.
+2. **Reuse:** does it add a component, service, directive, helper or style that does the job of an existing one? List every new one and name the existing building block you checked it against (the repo's `.consolidation-audit.json` lists them). A second implementation of a building block blocks the merge, however different the code looks: send it back to be built on the shared one. When the PR creates or extends a home, read each consumer it touches: a consumer that still does part of the home's job itself (its own Escape, focus, close or error handling next to a home that owns it) is a second implementation too. Checking imports alone is not enough.
 3. **Siblings:** when the PR fixes a bug in one instance of a pattern, did it fix the shared element (or every sibling)? If not, send it back.
 4. **Brief compliance:** every point in the brief and the issue is done, or the PR says why not.
 5. **Risk:** redirects, auth, migrations, data deletion, instruction-file edits.
