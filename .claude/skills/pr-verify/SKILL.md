@@ -21,7 +21,7 @@ Without `--merge` it only checks and prints. With `--merge`, and only when every
 3. Every `requiredChecks` CI check is `SUCCESS` on the head.
 4. No unresolved review threads.
 5. It adds no file matching `forbidNewFiles`.
-6. The PR body matches none of `forbidBodyPatterns`, and no added line matches a `singleHome` pattern outside that building block's home.
+6. The PR body matches none of `forbidBodyPatterns`, and no added line matches a `singleHome` pattern outside that building block's home. Rule files (`.pr-verify.json`, `.consolidation-audit.json`), test files (`*.spec.*`, `*.test.*`) and any globs in the top-level `singleHomeIgnore` array are never scanned, since they quote the patterns.
 7. The `setup` commands, then each of `checks`, pass on the PR head. `$BASE_REF` is set to `origin/<base>` for affected-only commands.
 
 ## `.pr-verify.json` (in the target repo, read from the base branch)

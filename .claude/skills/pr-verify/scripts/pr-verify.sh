@@ -68,11 +68,17 @@ while read -r glob; do
 done < <(jq -r '.forbidNewFiles[]?' <<<"$CFG")
 
 # 4b. Building blocks with a single home: the PR may not add a matching line outside it.
+# Never scanned: the files that define the rules (they must spell the patterns out) and test
+# files (fixtures and rule tests quote them), plus any globs in `singleHomeIgnore`.
+GLOB2RE='def glob2re: gsub("\\."; "\\.") | gsub("\\*\\*/"; "\u0001") | gsub("\\*\\*"; "\u0002")
+    | gsub("\\*"; "[^/]*") | gsub("\u0001"; "(.*/)?") | gsub("\u0002"; ".*");'
+IGNORE_RE=$(jq -r "$GLOB2RE"' ([".pr-verify.json", ".consolidation-audit.json", "**/*.spec.*", "**/*.test.*"]
+  + (.singleHomeIgnore // [])) | map(glob2re) | join("|")' <<<"$CFG")
 while IFS=$'\x1f' read -r name pattern allowed; do
   [ -z "$name" ] && continue
   hits=$(git diff -U0 "origin/$BASE...$SHA" | awk '
     /^\+\+\+ b\// { file = substr($0, 7); next }
-    /^\+/ && !/^\+\+\+/ { print file "\t" substr($0, 2) }' | grep -P -- "\t.*($pattern)" | grep -vP -- "^($allowed)\t" | cut -f1 | sort -u | tr '\n' ' ')
+    /^\+/ && !/^\+\+\+/ { print file "\t" substr($0, 2) }' | grep -P -- "\t.*($pattern)" | grep -vP -- "^($allowed)\t" | grep -vP -- "^($IGNORE_RE)\t" | cut -f1 | sort -u | tr '\n' ' ')
   [ -z "$hits" ] && pass "single home: $name" || fail "adds another $name outside its home: $hits"
 done < <(jq -r '
   # allowedPaths: an array of globs (** any depth, * one segment) or one regex string.
