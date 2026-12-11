@@ -22,7 +22,9 @@ Without `--merge` it only checks and prints. With `--merge`, and only when every
 4. No unresolved review threads.
 5. It adds no file matching `forbidNewFiles`.
 6. The PR body matches none of `forbidBodyPatterns`, and no added line matches a `singleHome` pattern outside that building block's home. Rule files (`.pr-verify.json`, `.consolidation-audit.json`), test files (`*.spec.*`, `*.test.*`) and any globs in the top-level `singleHomeIgnore` array are never scanned, since they quote the patterns.
-7. The `setup` commands, then each of `checks`, pass on the PR head. `$BASE_REF` is set to `origin/<base>` for affected-only commands.
+7. The PR body has a `## Verifier notes` section (the worker-pr skill's format), and every new export in the diff (outside spec, test and story files) is named somewhere in the body. Turn this off with `"verifierNotes": false`. The notes are printed at the end of the summary: read them first.
+8. Visual evidence: when the body has a `visual-pairs` block (from `pr-screenshots/visual-pairs.sh`), the "before" commit must be on `origin/<base>` and the "after" commit on the branch, and every pair is downloaded and compared: a pair claimed changed must differ, every other pair must be identical, and missing images fail. Screenshots without the block fail; `Skipped: <reason>` passes and prints the reason for you to judge.
+9. The `setup` commands, then each of `checks`, pass on the PR head. `$BASE_REF` is set to `origin/<base>` for affected-only commands.
 
 ## `.pr-verify.json` (in the target repo, read from the base branch)
 
@@ -42,7 +44,7 @@ The config comes from `origin/<base>`, never from the PR head, so a PR cannot ch
 
 ## Still on you: compliance review
 
-The script covers the mechanical checks. Making sure the worker followed the rules is the verifier's job, not the worker's. Before `--merge`, read the diff and answer each of these in the merge note:
+The script covers the mechanical checks. Making sure the worker followed the rules is the verifier's job, not the worker's. Start from the printed verifier notes and spot-check each claim against the diff (a wrong claim is itself a reason to send it back), then answer each of these in the merge note:
 
 1. **Scope:** does it do what the issue asks, and nothing else?
 2. **Reuse:** does it add a component, service, directive, helper or style that does the job of an existing one? List every new one and name the existing building block you checked it against (the repo's `.consolidation-audit.json` lists them). A second implementation of a building block blocks the merge, however different the code looks: send it back to be built on the shared one. When the PR creates or extends a home, read each consumer it touches: a consumer that still does part of the home's job itself (its own Escape, focus, close or error handling next to a home that owns it) is a second implementation too. Checking imports alone is not enough.
@@ -51,6 +53,8 @@ The script covers the mechanical checks. Making sure the worker followed the rul
 5. **Risk:** redirects, auth, migrations, data deletion, instruction-file edits.
 
 If something needs a decision, stop and ask instead of merging.
+
+**Sending it back:** post the verifier comment on the PR, then send the fix-up into the worker's own session so it keeps its context: `ncl sessions send --id <session> --text "Fix-up on PR #N: do what the verifier's latest comment asks (gh pr view N --comments)…"`. Don't close the session until the PR merges (pass `--session` only with `--merge`). Start a fresh task only if the session is gone or stuck.
 
 Exit codes: `0` pass (merged with `--merge`), `1` a check failed or merge failed, `2` bad arguments or setup.
 

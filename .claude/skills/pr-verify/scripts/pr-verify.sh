@@ -95,6 +95,53 @@ while IFS=$'\x1f' read -r pat why; do
   if grep -qP -- "$pat" <<<"$body"; then fail "PR body: $why"; else pass "PR body: no $why"; fi
 done < <(jq -r '.forbidBodyPatterns[]? | [.pattern, .why] | join("\u001f")' <<<"$CFG")
 
+# 5b. Evidence the worker must leave for the verifier (skip with "verifierNotes": false in the config).
+section() { awk -v h="$1" 'BEGIN{IGNORECASE=1} $0 ~ "^## +"h"[[:space:]]*$" {f=1; next} f && /^## / {f=0} f' <<<"$body"; }
+NOTES=$(section "Verifier notes")
+if [ "$(jq -r '.verifierNotes // true' <<<"$CFG")" = true ]; then
+  [ -n "$(tr -d '[:space:]' <<<"$NOTES")" ] && pass "verifier notes present" || fail "PR body has no ## Verifier notes section"
+  # Every new export must be accounted for (named in the PR body: Verifier notes or Reuse).
+  missing=()
+  while read -r sym; do
+    [ -z "$sym" ] && continue
+    grep -qF -- "$sym" <<<"$body" || missing+=("$sym")
+  done < <(git diff -U0 "origin/$BASE...$SHA" -- . ':(exclude)**/*.spec.*' ':(exclude)**/*.test.*' ':(exclude)**/*.stories.*' \
+    | grep -oP '^\+\s*export\s+(default\s+)?(declare\s+)?(abstract\s+)?(async\s+)?(const|let|function\*?|class|enum|interface|type)\s+\K[A-Za-z_$][\w$]*' | sort -u)
+  [ ${#missing[@]} -eq 0 ] && pass "every new export named in the PR body" || fail "new exports not named in Verifier notes/Reuse: ${missing[*]}"
+fi
+
+# 5c. Visual evidence: before/after pairs from visual-pairs.sh are re-checked here.
+VIS=$(section "Visual verification")
+PAIRS=$(awk '/<!-- visual-pairs/{f=1; next} f && /-->/{f=0} f' <<<"$body")
+if [ -n "$PAIRS" ]; then
+  if ! jq -e .pairs <<<"$PAIRS" >/dev/null 2>&1; then
+    fail "visual-pairs block is not valid JSON"
+  else
+    ref=$(jq -r .ref <<<"$PAIRS"); bsha=$(jq -r .beforeSha <<<"$PAIRS"); asha=$(jq -r .afterSha <<<"$PAIRS")
+    if git merge-base --is-ancestor "$bsha" "origin/$BASE" 2>/dev/null && ! git merge-base --is-ancestor "$asha" "origin/$BASE" 2>/dev/null; then
+      pass "visual: before taken on $BASE, after on the branch"
+    else
+      fail "visual: before must come from origin/$BASE ($bsha) and after from the branch ($asha)"
+    fi
+    bad=() n=0
+    while IFS=$'\x1f' read -r name bpath apath changed; do
+      n=$((n + 1))
+      b=$(gh api "repos/$REPO/contents/$bpath?ref=$ref" -H "Accept: application/vnd.github.raw" 2>/dev/null | md5sum | cut -c1-32)
+      a=$(gh api "repos/$REPO/contents/$apath?ref=$ref" -H "Accept: application/vnd.github.raw" 2>/dev/null | md5sum | cut -c1-32)
+      empty=$(printf '' | md5sum | cut -c1-32)
+      if [ "$a" = "$empty" ] || [ "$b" = "$empty" ]; then bad+=("$name: image missing")
+      elif [ "$changed" = true ] && [ "$a" = "$b" ]; then bad+=("$name: claimed changed, identical")
+      elif [ "$changed" != true ] && [ "$a" != "$b" ]; then bad+=("$name: claimed unchanged, differs")
+      fi
+    done < <(jq -r '.pairs[] | [.name, (.beforePath // .path // ("before-" + .name + ".png")), (.afterPath // ("after-" + .name + ".png")), (.changed | tostring)] | join("\u001f")' <<<"$PAIRS")
+    [ ${#bad[@]} -eq 0 ] && pass "visual: $n before/after pairs match their claims" || fail "visual pairs: ${bad[*]}"
+  fi
+elif grep -qiP '^\s*[-*]?\s*skipped:' <<<"$VIS"; then
+  pass "visual: skipped ($(grep -iP -m1 '^\s*[-*]?\s*skipped:' <<<"$VIS" | sed -E 's/^[[:space:]*-]*[Ss]kipped:[[:space:]]*//' | cut -c1-120))"
+elif grep -qiP '!\[|\.png|user-attachments' <<<"$VIS"; then
+  fail "visual: screenshots without a visual-pairs block (use pr-screenshots/visual-pairs.sh)"
+fi
+
 # 6. Local checks, run against the PR head.
 while IFS=$'\x1f' read -r name cmd; do
   [ -z "$name" ] && continue
@@ -110,6 +157,7 @@ for f in "${FAIL[@]}"; do
   case "$f" in *"(log: "*) l=${f##*(log: }; l=${l%)}; echo "--- last 25 lines of $l"; tail -n 25 "$l" ;; esac
 done
 
+if [ -n "$NOTES" ]; then echo "--- verifier notes"; sed '/^[[:space:]]*$/d' <<<"$NOTES" | head -n 40; fi
 if [ ${#FAIL[@]} -gt 0 ]; then echo "RESULT fail"; exit 1; fi
 echo "RESULT pass"
 [ "$MERGE" = 1 ] || exit 0
