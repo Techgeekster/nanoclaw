@@ -433,9 +433,15 @@ export async function processQuery(
   trackQueryInputs(initialBatchIds); // fork: provider fallback
   let queryContinuation: string | undefined;
   let done = false;
-  let unwrappedNudged = false;
+  // fork: wrap-nudge drift fix. True while a wrap-nudge retry is awaiting its
+  // answer; the very next result consumes it. Kept per query rather than in
+  // queuedTurns: the SDK can answer several pushed inputs in one result (and
+  // background-task notifications add results with no input), so the queue
+  // drifts, and a stale retry entry used to suppress the nudge for a fresh
+  // unwrapped reply, dropping it silently.
+  let wrapNudgePending = false;
   // Once-per-turn guard for the task-run "<message> block was not delivered"
-  // nudge — mirrors unwrappedNudged for chat turns.
+  // nudge.
   let taskBlockNudged = false;
   // How many <message> blocks were delivered from 'text' events this turn
   // (chat runs, mid-turn delivery providers only). A frame-local count, never
@@ -484,7 +490,6 @@ export async function processQuery(
   let answering = initialPrompt !== '';
   type QueuedTurn = {
     routing: RoutingContext;
-    unwrappedNudged: boolean;
     taskBlockNudged: boolean;
     nudgedWindow?: SeqWindow;
   };
@@ -495,7 +500,6 @@ export async function processQuery(
   let nudgedWindow: SeqWindow | undefined;
   const adoptTurn = (next: QueuedTurn): void => {
     Object.assign(routing, next.routing);
-    unwrappedNudged = next.unwrappedNudged;
     taskBlockNudged = next.taskBlockNudged;
     nudgedWindow = next.nudgedWindow;
     publishReplyRoute(routing);
@@ -505,7 +509,7 @@ export async function processQuery(
   // Preserve its original route, prompt and retry guards until it is answered.
   const pushRetry = (prompt: string, retryOf?: SeqWindow): void => {
     query.push(prompt);
-    queuedTurns.push({ routing: { ...routing }, unwrappedNudged, taskBlockNudged, nudgedWindow: retryOf });
+    queuedTurns.push({ routing: { ...routing }, taskBlockNudged, nudgedWindow: retryOf });
     archivePrompts.push(archivePrompts[0] ?? initialPrompt);
   };
 
@@ -603,7 +607,6 @@ export async function processQuery(
         if (compacting) arrivedWhileCompacting += keep.length;
         const next: QueuedTurn = {
           routing: extractRouting(keep),
-          unwrappedNudged: false,
           taskBlockNudged: false,
         };
         if (answering) queuedTurns.push(next);
@@ -716,6 +719,9 @@ export async function processQuery(
         // (send_message) mid-turn, or the message may not need a response
         // at all — either way the turn is finished.
         markCompleted(initialBatchIds);
+        // Every result consumes a pending wrap-nudge, even an empty one.
+        const answersWrapNudge = wrapNudgePending;
+        wrapNudgePending = false;
         const resultText = event.text ?? '';
         const failed = event.isError === true;
         if (resultText || failed) {
@@ -752,7 +758,7 @@ export async function processQuery(
           // An unwrapped final text only warrants the wrap-nudge when no
           // <message> block was delivered this turn. If a reply already went
           // out as a block, the unwrapped tail stays in the scratchpad log.
-          const willRetryWrapping = !failed && hasUnwrapped && !unwrappedNudged;
+          const willRetryWrapping = !failed && hasUnwrapped && !answersWrapNudge;
           notifyExchangeComplete(onExchangeComplete, {
             prompt: archivePrompts[0] ?? initialPrompt,
             result: archivedResult,
@@ -760,7 +766,7 @@ export async function processQuery(
             status: failed ? 'error' : hasUnwrapped || willRetryTaskBlocks ? 'undelivered' : 'completed',
           });
           if (willRetryWrapping) {
-            unwrappedNudged = true;
+            wrapNudgePending = true;
             // Everything that went out this turn: tool sends, door sends and
             // reactions alike, so a reaction-only turn can also answer done.
             const sentThisTurn = chatRowsInWindow(turnStartSeq);
@@ -1392,7 +1398,7 @@ export async function dispatchResultText(
 /**
  * Should this task-run result get the same-turn "your <message> block was
  * not delivered — use send_message" nudge? True at most once per turn
- * (mirrors the unwrappedNudged flag for chat turns).
+ * (mirrors the wrap-nudge guard for chat turns).
  */
 export function shouldNudgeTaskBlocks(
   taskRun: boolean,
