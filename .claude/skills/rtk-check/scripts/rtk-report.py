@@ -39,7 +39,7 @@ def q(sql):
 
 def group_names():
     names = {}
-    for row in q("select id, folder from agent_groups"):
+    for row in q("select id, coalesce(nullif(name, ''), folder) from agent_groups"):
         if len(row) >= 2:
             names[row[0]] = row[1]
     return names
@@ -179,12 +179,12 @@ def main():
     print(f"rtk report since {args.since}  (host binary: {ver})\n")
 
     names = group_names()
-    for gid, folder in sorted(names.items(), key=lambda kv: kv[1]):
+    for gid, name in sorted(names.items(), key=lambda kv: kv[1]):
         gdir = os.path.join(SESSIONS, gid)
         if not os.path.isdir(gdir):
             continue
         st = settings_status(gdir)
-        print(f"== {folder} ({gid})")
+        print(f"== {name} ({gid})")
         print(f"   wiring: mount={'ok' if mounts_rtk(gid) else 'MISSING'}"
               f"  PATH={'ok' if st.get('path_ok') else 'MISSING'}"
               f"  hook={'ok' if st.get('hook_ok') else 'MISSING'}"
