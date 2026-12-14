@@ -25,7 +25,7 @@ ORIGIN="http://localhost:$PORT"
 START_CMD="${VP_START_CMD:-npm start}"
 SUPABASE_REF="${VP_SUPABASE_REF:-qetndunciphzevjoyjnw}"
 PROD_REF="${VP_PROD_REF:-woausabajqojpwpyqhrq}"
-ALLOWED_USERS="${VP_ALLOWED_USERS:-}"  # empty = any ruby-dev-<name>@pawsavvy.net (never ruby-dev@)
+ALLOWED_USERS="${VP_ALLOWED_USERS:-}"  # empty = any ruby-dev-<name>@pawsavvy.net except the e2e accounts
 UPLOAD_SH="${VP_UPLOAD_SH:-$HERE/upload.sh}"
 READY_RE='Application bundle generation (complete|failed)'
 
@@ -51,8 +51,8 @@ validate_spec() {
            then "\($w): name must match [a-z0-9][a-z0-9-]*" else empty end),
         (if ($s.path | type) != "string" or ($s.path | startswith("/") | not)
            then "\($w): path must be a string starting with /" else empty end),
-        (if $s.user != null and (($s.user | type) != "string" or (if $users == "" then ($s.user | test("^ruby-dev-[a-z0-9-]+@pawsavvy\\.net$") | not) else ([$s.user] | inside($users | split(" ")) | not) end))
-           then "\($w): user must be null or a ruby-dev-<name>@pawsavvy.net test account (never ruby-dev@)" else empty end),
+        (if $s.user != null and (($s.user | type) != "string" or (if $users == "" then ($s.user | test("^ruby-dev-[a-z0-9-]+@pawsavvy\\.net$") | not) or (["ruby-dev-2@pawsavvy.net","ruby-dev-onboarded@pawsavvy.net"] | index($s.user) != null) else ([$s.user] | inside($users | split(" ")) | not) end))
+           then "\($w): user must be null or a ruby-dev-<name>@pawsavvy.net test account, never an e2e account (ruby-dev@, ruby-dev-2@, ruby-dev-onboarded@)" else empty end),
         (if $s.themes != null and (($s.themes | type) != "array" or ($s.themes | length) == 0 or ($s.themes - ths | length) > 0)
            then "\($w): themes must be a non-empty subset of \(ths)" else empty end),
         (if $s.viewports != null and (($s.viewports | type) != "array" or ($s.viewports | length) == 0 or ($s.viewports - vps | length) > 0)
@@ -164,7 +164,7 @@ self_test() {
 
   cat >"$t/spec.json" <<'JSON'
 [
-  {"name": "bookings-error", "path": "/bookings", "user": "ruby-dev-onboarded@pawsavvy.net",
+  {"name": "bookings-error", "path": "/bookings", "user": "ruby-dev-shots@pawsavvy.net",
    "mask": [".clock", "[data-testid=today]"], "steps": [["click", "#retry"], ["wait", "500"]]},
   {"name": "login", "path": "/", "user": null, "themes": ["dark"], "viewports": ["mobile", "tablet"]},
   {"name": "signup", "path": "/signup", "themes": ["light", "dark"]}

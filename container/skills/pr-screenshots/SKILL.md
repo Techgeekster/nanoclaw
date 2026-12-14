@@ -49,7 +49,7 @@ bash /app/skills/pr-screenshots/visual-pairs.sh --repo OWNER/REPO --base dev --b
 
 ```json
 [
-  { "name": "bookings-error", "path": "/bookings", "user": "ruby-dev-onboarded@pawsavvy.net",
+  { "name": "bookings-error", "path": "/bookings", "user": "ruby-dev-shots@pawsavvy.net",
     "steps": [["click", "[data-testid=retry]"], ["wait", "--text", "Try again"]],
     "mask": [".today-marker"] },
   { "name": "login", "path": "/", "user": null, "themes": ["dark"], "viewports": ["mobile"] }
@@ -57,7 +57,7 @@ bash /app/skills/pr-screenshots/visual-pairs.sh --repo OWNER/REPO --base dev --b
 ```
 
 - `name`: lowercase letters, digits and dashes. Each image is `<name>-<theme>-<viewport>.png`.
-- `user`: `null` (signed out), `ruby-dev-2@pawsavvy.net` or `ruby-dev-onboarded@pawsavvy.net`.
+- `user`: `null` (signed out) or a worker account from the `ui-login-test` skill (e.g. `ruby-dev-shots@pawsavvy.net`). The e2e accounts (`ruby-dev@`, `ruby-dev-2@`, `ruby-dev-onboarded@`) are refused.
 - `themes` / `viewports`: omit both for the standard four (desktop light, desktop dark, tablet dark, mobile dark); give either to get every combination. Viewports: desktop 1440x900, tablet 768x1024, mobile 390x844.
 - `steps`: `agent-browser` argument lists run after the page loads, before the shot. Steps must not save data: both sides sign in as the same shared user.
 - `mask`: CSS selectors hidden before the shot, for content that changes on its own (clock, "today", relative dates). Animations, transitions and the caret are always frozen. The date is not faked, so mask anything date-dependent.
