@@ -32,15 +32,12 @@ base_tree=""
 [ -n "$parent" ] && base_tree=$(gh api "repos/$REPO/git/commits/$parent" --jq .tree.sha)
 
 blob() { # $1 = local file → prints blob sha
-  python3 - "$1" > "$TMP/blob.json" <<'PY'
-import base64, json, sys
-print(json.dumps({"content": base64.b64encode(open(sys.argv[1], "rb").read()).decode(), "encoding": "base64"}))
-PY
+  node -e 'const fs=require("fs"); process.stdout.write(JSON.stringify({content: fs.readFileSync(process.argv[1]).toString("base64"), encoding: "base64"}))' "$1" > "$TMP/blob.json"
   gh api -X POST "repos/$REPO/git/blobs" --input "$TMP/blob.json" --jq .sha
 }
 
 entries="[]"
-add_entry() { entries=$(python3 -c 'import json,sys; e=json.loads(sys.argv[1]); e.append({"path":sys.argv[2],"mode":"100644","type":"blob","sha":sys.argv[3]}); print(json.dumps(e))' "$entries" "$1" "$2"); }
+add_entry() { entries=$(node -e 'const [e, p, sha] = process.argv.slice(1); const a = JSON.parse(e); a.push({path: p, mode: "100644", type: "blob", sha}); console.log(JSON.stringify(a))' "$entries" "$1" "$2"); }
 
 if [ -z "$parent" ]; then
   printf '{\n  "git": { "deploymentEnabled": false }\n}\n' > "$TMP/vercel.json"
@@ -59,21 +56,10 @@ for f in "$@"; do
   names+=("$name")
 done
 
-python3 - "$entries" "$base_tree" > "$TMP/tree.json" <<'PY'
-import json, sys
-d = {"tree": json.loads(sys.argv[1])}
-if sys.argv[2]: d["base_tree"] = sys.argv[2]
-print(json.dumps(d))
-PY
+node -e 'const [e, base] = process.argv.slice(1); const d = {tree: JSON.parse(e)}; if (base) d.base_tree = base; console.log(JSON.stringify(d))' "$entries" "$base_tree" > "$TMP/tree.json"
 tree=$(gh api -X POST "repos/$REPO/git/trees" --input "$TMP/tree.json" --jq .sha)
 
-python3 - "$tree" "$parent" "$HEAD" "${#names[@]}" "$AUTHOR_NAME" "$AUTHOR_EMAIL" > "$TMP/commit.json" <<'PY'
-import json, sys
-tree, parent, head, n, name, email = sys.argv[1:]
-d = {"message": f"screenshots: {n} file(s) for {head}", "tree": tree,
-     "parents": [parent] if parent else [], "author": {"name": name, "email": email}}
-print(json.dumps(d))
-PY
+node -e 'const [tree, parent, head, n, name, email] = process.argv.slice(1); console.log(JSON.stringify({message: `screenshots: ${n} file(s) for ${head}`, tree, parents: parent ? [parent] : [], author: {name, email}}))' "$tree" "$parent" "$HEAD" "${#names[@]}" "$AUTHOR_NAME" "$AUTHOR_EMAIL" > "$TMP/commit.json"
 commit=$(gh api -X POST "repos/$REPO/git/commits" --input "$TMP/commit.json" --jq .sha)
 
 if [ -n "$parent" ]; then
