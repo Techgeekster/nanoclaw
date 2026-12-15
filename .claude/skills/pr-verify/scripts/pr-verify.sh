@@ -114,17 +114,20 @@ fi
 VIS=$(section "Visual verification")
 PAIRS=$(awk '/<!-- visual-pairs/{f=1; next} f && /-->/{f=0} f' <<<"$body")
 if [ -n "$PAIRS" ]; then
-  if ! jq -e .pairs <<<"$PAIRS" >/dev/null 2>&1; then
+  # A PR may carry several blocks (one per visual-pairs.sh run); merge them, each pair keeping its block's ref.
+  if ! PAIRS=$(jq -se 'if all(.[]; .pairs | type == "array") then {pairs: [.[] as $b | $b.pairs[] | . + {ref: $b.ref}], befores: [.[].beforeSha] | unique, afters: [.[].afterSha] | unique} else error("no pairs") end' <<<"$PAIRS" 2>/dev/null); then
     fail "visual-pairs block is not valid JSON"
   else
-    ref=$(jq -r .ref <<<"$PAIRS"); bsha=$(jq -r .beforeSha <<<"$PAIRS"); asha=$(jq -r .afterSha <<<"$PAIRS")
-    if git merge-base --is-ancestor "$bsha" "origin/$BASE" 2>/dev/null && ! git merge-base --is-ancestor "$asha" "origin/$BASE" 2>/dev/null; then
+    shas_ok=true
+    while read -r bsha; do git merge-base --is-ancestor "$bsha" "origin/$BASE" 2>/dev/null || shas_ok=false; done < <(jq -r '.befores[]' <<<"$PAIRS")
+    while read -r asha; do ! git merge-base --is-ancestor "$asha" "origin/$BASE" 2>/dev/null || shas_ok=false; done < <(jq -r '.afters[]' <<<"$PAIRS")
+    if $shas_ok; then
       pass "visual: before taken on $BASE, after on the branch"
     else
-      fail "visual: before must come from origin/$BASE ($bsha) and after from the branch ($asha)"
+      fail "visual: before must come from origin/$BASE ($(jq -r '.befores | join(" ")' <<<"$PAIRS")) and after from the branch ($(jq -r '.afters | join(" ")' <<<"$PAIRS"))"
     fi
     bad=() n=0
-    while IFS=$'\x1f' read -r name bpath apath changed; do
+    while IFS=$'\x1f' read -r name bpath apath changed ref; do
       n=$((n + 1))
       b=$(gh api "repos/$REPO/contents/$bpath?ref=$ref" -H "Accept: application/vnd.github.raw" 2>/dev/null | md5sum | cut -c1-32)
       a=$(gh api "repos/$REPO/contents/$apath?ref=$ref" -H "Accept: application/vnd.github.raw" 2>/dev/null | md5sum | cut -c1-32)
@@ -133,7 +136,7 @@ if [ -n "$PAIRS" ]; then
       elif [ "$changed" = true ] && [ "$a" = "$b" ]; then bad+=("$name: claimed changed, identical")
       elif [ "$changed" != true ] && [ "$a" != "$b" ]; then bad+=("$name: claimed unchanged, differs")
       fi
-    done < <(jq -r '.pairs[] | [.name, (.beforePath // .path // ("before-" + .name + ".png")), (.afterPath // ("after-" + .name + ".png")), (.changed | tostring)] | join("\u001f")' <<<"$PAIRS")
+    done < <(jq -r '.pairs[] | [.name, (.beforePath // .path // ("before-" + .name + ".png")), (.afterPath // ("after-" + .name + ".png")), (.changed | tostring), .ref] | join("\u001f")' <<<"$PAIRS")
     [ ${#bad[@]} -eq 0 ] && pass "visual: $n before/after pairs match their claims" || fail "visual pairs: ${bad[*]}"
   fi
 elif grep -qiP '^\s*[-*]?\s*skipped:' <<<"$VIS"; then
