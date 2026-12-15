@@ -1,0 +1,10 @@
+[Unit]
+Description=NanoClaw weekly disk cleanup (fork: disk-cleanup skill)
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/tiaai/Code/nanoclaw-v2
+Environment=HOME=/home/tiaai
+Environment=PATH=/home/tiaai/.nvm/versions/node/v22.23.2/bin:/usr/local/bin:/usr/bin:/bin:/home/tiaai/.local/bin
+ExecStart=/usr/bin/bash /home/tiaai/Code/nanoclaw-v2/.claude/skills/disk-cleanup/scripts/disk-cleanup.sh --notify
+Nice=10
