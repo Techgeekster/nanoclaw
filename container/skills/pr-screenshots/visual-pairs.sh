@@ -14,7 +14,7 @@
 # Exit codes: 0 all pairs match their claims, 1 a shot failed or a pair contradicts its claim,
 # 2 usage / setup error. Nothing is uploaded unless every pair passes.
 #
-# Tunables (env, PawSavvy defaults): VP_PORT (4200), VP_START_CMD ("npm start"),
+# Tunables (env, PawSavvy defaults): VP_PORT (4200), VP_START_CMD ("npx nx serve pawsavvy-app --output-style=stream"),
 # VP_SUPABASE_REF (dev project qetndunciphzevjoyjnw), VP_PROD_REF (woausabajqojpwpyqhrq),
 # VP_ALLOWED_USERS (space-separated emails allowed in a spec; default any ruby-dev-<name>@pawsavvy.net), VP_UPLOAD_SH (upload script).
 set -uo pipefail
@@ -22,7 +22,7 @@ set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PORT="${VP_PORT:-4200}"
 ORIGIN="http://localhost:$PORT"
-START_CMD="${VP_START_CMD:-npm start}"
+START_CMD="${VP_START_CMD:-npx nx serve pawsavvy-app --output-style=stream}"  # stream: without it Nx hides the build log when not on a terminal
 SUPABASE_REF="${VP_SUPABASE_REF:-qetndunciphzevjoyjnw}"
 PROD_REF="${VP_PROD_REF:-woausabajqojpwpyqhrq}"
 ALLOWED_USERS="${VP_ALLOWED_USERS:-}"  # empty = any ruby-dev-<name>@pawsavvy.net except the e2e accounts
@@ -403,7 +403,7 @@ start_server() { # $1 = dir, $2 = log; sets STARTED_PID
     note "moving untracked pnpm-lock.yaml out of $1 (it breaks Nx; see ui-login-test)"
     mv "$1/pnpm-lock.yaml" "/tmp/pnpm-lock.yaml.$(date +%s)"
   fi
-  (cd "$1" && NX_DAEMON=false nohup $START_CMD >"$2" 2>&1 </dev/null) &
+  (cd "$1" && NX_DAEMON=false NX_TUI=false nohup $START_CMD >"$2" 2>&1 </dev/null) &
   STARTED_PID=$!
   wait_ready "$2"
 }
