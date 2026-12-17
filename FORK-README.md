@@ -74,6 +74,7 @@ For depth, read `CLAUDE.md` (the project's developer guide), then `docs/architec
 | **Ruby** | `groups/dm-with-tia` | Opus | main | The main assistant and **orchestrator**: Tia's DM, several project channels, the PawSavvy software project (planning, dispatching worker tasks, monitoring PRs), research and daily briefings. Has global `ncl` access. |
 | **Home Assistant Manager** | `groups/home-assistant-manager` | Sonnet | `ha` | Looks after the home's Home Assistant install, with nightly update checks and maintenance tasks |
 | **Robert** | `groups/robert` | Sonnet | `robert` | Email organizer for two mailboxes; replies when a message contains "organize", plus daily organize runs |
+| **Pawsie** | `groups/pawsavvy` | Opus | `pawsie` | PawSavvy milestone orchestrator (created 2026-12-16, design doc https://claude.ai/artifact/QLFApRcyq1Ya8C18U5Rwwb): dispatches worker tasks, verifies and merges PRs into `dev`, promotes releases to staging. Its PawSavvy skills (`pr-verify`, `consolidation-audit`, `pawsavvy-workflows`, `worker-pr`, …) and build `templates/` are group-private copies it may edit itself, because Tia wants it to tune skills as it goes. Group `cli_scope` stays `group`. Wired to #paw-savvy-development (answers every message; Ruby is wired there too but answers only when @mentioned). OneCLI agent `Pawsie` (identifier = group id) has the `github-app` connection plus the `Supabase Api Development` and `Anthropic` secrets (Tia, 2026-12-16). |
 
 Each agent's personality and standing instructions are in its folder (`CLAUDE.md`, `instructions.prepend.md`, `memory/`). Its container config (model, MCP servers, mounts, packages) is in the central DB; see it with `ncl groups config get --id <group-id>`.
 
@@ -338,6 +339,7 @@ Each entry gives the commit(s) and the reason. Run `git log upstream/main..main`
 ### Docs and instruction files
 - `CLAUDE.md` (top): the **permission rule**, the **keep-this-file-current rule**, and the **commit email rule** (section 10).
 - `CONTEXT_MANAGEMENT.md`: the persistent-Ruby plus short-lived-tasks design.
+- `container/CLAUDE.md` (2026-12-16): one paragraph after the shared permission rule lets a group's own standing instructions grant a narrow, written standing permission Tia approved. Added for Pawsie, whose instructions let it merge verified PRs into PawSavvy `dev` (Tia approved this in the orchestrator design doc and again on 2026-12-16). Check it survives every NanoClaw update.
 
 ---
 
