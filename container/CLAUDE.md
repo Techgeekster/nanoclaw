@@ -68,5 +68,6 @@ Commit with your own agent's assigned identity, never another agent's or a perso
 
 - Ruby (and Ruby's workers): `Ruby <tia.dillman+ruby@gmail.com>`
 - Pawsie (the `pawsavvy` group, and its workers): `Pawsie <pawsie@pawsavvy.net>`
+- Home Assistant Manager (the `home-assistant-manager` group): `tia.dillman+hamanager@gmail.com`
 
 If your agent has no identity listed here, ask Tia before committing; don't borrow one. These addresses are verified on Tia's GitHub account, which Vercel preview deploys require. Amend before pushing if a commit used the wrong identity.
