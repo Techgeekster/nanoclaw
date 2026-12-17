@@ -64,4 +64,4 @@ alone also does not prove that injection failed: an injected token may be invali
 
 ## Git commits
 
-Every commit, from any skill or script, MUST use the email `tia.dillman+ruby@gmail.com` — no other email, regardless of git config: `git -c user.email=tia.dillman+ruby@gmail.com commit ...`. Amend before pushing if a commit used another address.
+Every commit, from any skill or script, MUST use the email `tia.dillman+ruby@gmail.com` — no other email, regardless of git config: `git -c user.email=tia.dillman+ruby@gmail.com commit ...`. Amend before pushing if a commit used another address. The one exception: Pawsie (the `pawsavvy` group) and its workers commit as `Pawsie <pawsie@pawsavvy.net>`, which Tia verified on GitHub on 2026-12-16.

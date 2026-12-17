@@ -342,6 +342,7 @@ Each entry gives the commit(s) and the reason. Run `git log upstream/main..main`
 - `CLAUDE.md` (top): the **permission rule**, the **keep-this-file-current rule**, and the **commit email rule** (section 10).
 - `CONTEXT_MANAGEMENT.md`: the persistent-Ruby plus short-lived-tasks design.
 - `container/CLAUDE.md` (2026-12-16): one paragraph after the shared permission rule lets a group's own standing instructions grant a narrow, written standing permission Tia approved. Added for Pawsie, whose instructions let it merge verified PRs into PawSavvy `dev` (Tia approved this in the orchestrator design doc and again on 2026-12-16). Check it survives every NanoClaw update.
+- `container/CLAUDE.md` Git commits (2026-12-16): Pawsie and its workers commit as `Pawsie <pawsie@pawsavvy.net>`, not the `+ruby` address, so its work is told apart from Ruby's on GitHub. The address is an alias on Tia's Workspace user, verified on her GitHub account, so Vercel preview deploys still run. Pawsie's `templates/code-task.md` and its copy of `monitor-pr` use it too.
 
 ---
 
