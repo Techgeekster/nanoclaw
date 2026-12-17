@@ -154,7 +154,11 @@ let first: NodeJS.Timeout | null = null;
 
 export function startClaudeUsagePoller(): void {
   if (timer || first) return;
-  const tick = () => void pollClaudeUsage().catch(() => {});
+  // Also refresh topics every tick so Cursor block changes show up (unchanged text is skipped).
+  const tick = () =>
+    void pollClaudeUsage()
+      .then(() => providerUsage.refreshTopics())
+      .catch(() => {});
   first = setTimeout(tick, FIRST_RUN_MS);
   first.unref();
   timer = setInterval(tick, INTERVAL_MS);

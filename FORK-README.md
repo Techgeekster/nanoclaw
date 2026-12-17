@@ -209,7 +209,9 @@ These are the easiest things to lose. If you rebuild the install, recreate them.
 
 ### Usage monitor: alerts and channel topics (2026-12-03)
 
-**What it is.** Live Claude and ChatGPT usage, shown in the topic of #general, #paw-savvy and #home-assistant (e.g. `Claude 5h 11% · wk 14% · ChatGPT 22%/mo · on Claude`), plus one DM to Tia when any usage window reaches 75%.
+**What it is.** Live Claude and ChatGPT usage plus Cursor's availability, shown in the topic of #general, #paw-savvy and #home-assistant (e.g. `Claude 5h 11% · wk 14% · ChatGPT 22%/mo · Cursor ok · on Claude`), plus one DM to Tia when any usage window reaches 75%.
+
+**Cursor part (2026-12-17).** Cursor has no usage API for individual plans: the Admin and Analytics APIs are Team/Enterprise only, and `api.cursor.com/v1/me` returns just the key name, user id and email (tested 2026-12-17 by briefly widening the OneCLI "Cursor models" route to `/v1/*`; it was put back to `/v1/models`). So the topic shows Cursor's state from the provider-fallback registry (`data/provider-fallback.json`) instead of a percentage: `Cursor ok`, `Cursor premium out until 9pm` (Composer still works) or `Cursor out until Dec 18 9:30am`. Tia asked for Cursor over Codex; the ChatGPT number was deliberately kept. Code: `formatCursor` / `cursorStatusFromFallback` in `src/provider-usage.ts`; the Claude poll in `src/provider-usage-claude.ts` also refreshes topics every 5 minutes so a Cursor block shows up even when no usage number changed (an unchanged topic is not re-sent to Discord).
 
 **Why.** Tia wants to see usage at a glance and get warned before a limit hits. It is also the first piece of the provider fallback (`docs/plans/provider-fallback.md`).
 

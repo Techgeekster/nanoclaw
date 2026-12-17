@@ -30,7 +30,7 @@ import { unguarded } from './guard/index.js';
 import { log } from './log.js';
 import { getOwners } from './modules/permissions/db/user-roles.js';
 import { ensureUserDm } from './modules/permissions/user-dm.js';
-import { effectiveProviderForGroup } from './provider-fallback-core.js';
+import { effectiveProviderForGroup, isBlocked, loadFallbackState } from './provider-fallback-core.js';
 import { usageMonitorGroups, usageTopicChannels } from './provider-usage-config.js';
 import { resolveTimezone } from './timezone.js';
 import type { Session } from './types.js';
@@ -204,8 +204,57 @@ function capitalize(s: string): string {
 
 const pct = (n: number): string => `${Math.round(n)}%`;
 
-/** `Claude 5h 11% · wk 14% · ChatGPT 22%/mo · on Claude` (missing parts omitted). */
-export function formatTopic(state: Pick<UsageState, 'claude' | 'chatgpt' | 'provider'>): string {
+/**
+ * Cursor availability for the topic, from the provider-fallback block registry.
+ * Cursor has no usage API for individual plans (checked 2026-12-17: `/v1/me`
+ * returns only the key name, user id and email), so the topic shows whether it
+ * is usable rather than a percentage. ISO times; absent = not blocked.
+ */
+export interface CursorStatus {
+  premiumUntil?: string;
+  composerUntil?: string;
+}
+
+/** "9pm" / "9:30pm" today, "Dec 18 9pm" otherwise, in the install timezone. */
+export function shortTime(iso: string, now: Date, timezone: string = TIMEZONE): string {
+  const tz = resolveTimezone(timezone);
+  const d = new Date(iso);
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit', hour12: true })
+      .formatToParts(d)
+      .map((p) => [p.type, p.value]),
+  );
+  const time = `${parts.hour}${parts.minute === '00' ? '' : `:${parts.minute}`}${String(parts.dayPeriod).toLowerCase()}`;
+  const day = (x: Date) => x.toLocaleDateString('en-US', { timeZone: tz, month: 'short', day: 'numeric' });
+  return day(d) === day(now) ? time : `${day(d)} ${time}`;
+}
+
+/** "Cursor ok" · "Cursor premium out until 9pm" · "Cursor out until 9pm". */
+export function formatCursor(status: CursorStatus, now: Date, timezone: string = TIMEZONE): string {
+  if (!status.premiumUntil) return 'Cursor ok';
+  if (!status.composerUntil) return `Cursor premium out until ${shortTime(status.premiumUntil, now, timezone)}`;
+  const first =
+    Date.parse(status.composerUntil) < Date.parse(status.premiumUntil) ? status.composerUntil : status.premiumUntil;
+  return `Cursor out until ${shortTime(first, now, timezone)}`;
+}
+
+/** Cursor's blocks right now, from data/provider-fallback.json. */
+export function cursorStatusFromFallback(now: Date): CursorStatus {
+  const state = loadFallbackState();
+  const out: CursorStatus = {};
+  if (isBlocked(state, 'cursor:premium', now)) out.premiumUntil = state.blocks['cursor:premium']!.until;
+  if (isBlocked(state, 'cursor:composer', now)) out.composerUntil = state.blocks['cursor:composer']!.until;
+  return out;
+}
+
+/**
+ * `Claude 5h 11% · wk 14% · ChatGPT 22%/mo · Cursor ok · on Claude` (missing parts omitted).
+ * The Cursor part appears only when `cursor` is given.
+ */
+export function formatTopic(
+  state: Pick<UsageState, 'claude' | 'chatgpt' | 'provider'>,
+  cursor?: { status: CursorStatus; now: Date; timezone?: string },
+): string {
   const parts: string[] = [];
   const c = state.claude;
   if (c && (c.session || c.week)) {
@@ -219,6 +268,7 @@ export function formatTopic(state: Pick<UsageState, 'claude' | 'chatgpt' | 'prov
     const w = windowShort(g.windowSeconds);
     parts.push(`ChatGPT ${pct(g.percent)}${w ? `/${w}` : ''}`);
   }
+  if (cursor) parts.push(formatCursor(cursor.status, cursor.now, cursor.timezone));
   if (state.provider) parts.push(`on ${capitalize(state.provider)}`);
   return parts.join(' · ');
 }
@@ -333,6 +383,8 @@ export interface ProviderUsageDeps {
   allowedFolder: (agentGroupId: string) => Promise<boolean>;
   providerOf: (agentGroupId: string) => Promise<string>;
   sendOwnerDm: (text: string) => Promise<void>;
+  /** Cursor's current blocks for the topic; omitted = no Cursor part. */
+  cursorStatus?: () => CursorStatus;
   /** Discord channel id → instances that have a messaging group for it. */
   discordChannels: () => Promise<Map<string, string[]>>;
   topicChannelNames: () => Set<string>;
@@ -470,13 +522,26 @@ export class ProviderUsageService {
     });
   }
 
+  /** Queue a topic refresh (e.g. after a provider block changes). Unchanged text is a no-op. */
+  refreshTopics(): Promise<void> {
+    const run = this.queue.then(() => this.updateTopics());
+    this.queue = run.catch(() => {});
+    return run.catch((err) => {
+      log.warn('provider-usage: topic refresh failed', { err: err instanceof Error ? err.message : String(err) });
+    });
+  }
+
   /** Bring every configured channel's topic up to date (rate-limited). */
   async updateTopics(): Promise<void> {
     const wanted = this.deps.topicChannelNames();
     if (wanted.size === 0) return;
     const state = this.loadState();
-    const text = formatTopic(state);
-    if (!text) return;
+    const cursor = this.deps.cursorStatus
+      ? { status: this.deps.cursorStatus(), now: this.deps.now(), timezone: this.deps.timezone }
+      : undefined;
+    // Cursor alone (no Claude/ChatGPT numbers yet) is not worth a topic.
+    if (!formatTopic(state)) return;
+    const text = formatTopic(state, cursor);
 
     let channels: Map<string, string[]>;
     try {
@@ -670,6 +735,8 @@ export const providerUsage = new ProviderUsageService({
     effectiveProviderForGroup(agentGroupId) ??
     ((await getContainerConfig(agentGroupId))?.provider || DEFAULT_AGENT_PROVIDER),
   sendOwnerDm,
+  // Cursor has no usage API; show whether the fallback registry has it blocked.
+  cursorStatus: () => cursorStatusFromFallback(new Date()),
   discordChannels,
   topicChannelNames: usageTopicChannels,
   tokenFor: discordToken,

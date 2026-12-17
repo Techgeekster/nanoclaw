@@ -11,6 +11,7 @@ import {
   discordTokenEnvKey,
   evaluateAlerts,
   formatResetAt,
+  formatCursor,
   formatTopic,
   ProviderUsageService,
   sanitizeUsageUpdate,
@@ -35,6 +36,30 @@ describe('formatTopic', () => {
   it('omits missing parts', () => {
     expect(formatTopic({ chatgpt: { percent: 5, observedAt: '' }, provider: 'codex' })).toBe('ChatGPT 5% · on Codex');
     expect(formatTopic({})).toBe('');
+  });
+
+  describe('Cursor part', () => {
+    const now = new Date('2026-12-17T20:00:00Z'); // 1pm Denver
+    const base = { claude: { session: { percent: 10 }, observedAt: '' }, provider: 'claude' };
+    const tz = 'America/Denver';
+
+    it('shows Cursor ok when nothing is blocked', () => {
+      expect(formatTopic(base, { status: {}, now, timezone: tz })).toBe('Claude 5h 10% · Cursor ok · on Claude');
+    });
+
+    it('shows premium out while Composer still works', () => {
+      const status = { premiumUntil: '2026-12-18T04:00:00Z' }; // 9pm Denver, same day
+      expect(formatCursor(status, now, tz)).toBe('Cursor premium out until 9pm');
+    });
+
+    it('shows Cursor out until the first stage reopens, with the day when not today', () => {
+      const status = { premiumUntil: '2026-12-19T16:30:00Z', composerUntil: '2026-12-18T16:30:00Z' };
+      expect(formatCursor(status, now, tz)).toBe('Cursor out until Dec 18 9:30am');
+    });
+
+    it('leaves Cursor out when no status is given', () => {
+      expect(formatTopic(base)).toBe('Claude 5h 10% · on Claude');
+    });
   });
 });
 
