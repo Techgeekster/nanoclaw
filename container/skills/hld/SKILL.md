@@ -88,3 +88,7 @@ Appending her answers at the top is not enough: workers build from the sections,
 3. Update the status lines: remove "draft until Tia approves" and "nothing here is published" once it's approved and published, and mark it `[FINALIZED]`.
 4. Recheck anything time-bound against the repo: open PRs the plan mentions, the baseline commit, and environment facts.
 5. Last, read the HLD top to bottom once for contradictions between sections. Fix them before publishing.
+
+## 5. Hand off for tasking
+
+Once the HLD is `[FINALIZED]` and published, hand it to the repo's orchestrator (named in the profile's release flow). The orchestrator runs `hld-tasking`, which turns the PR plan into issues and starts the build. Tia doesn't review the tasking.

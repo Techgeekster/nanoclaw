@@ -1,6 +1,6 @@
 # HLD profile: <repo>
 
-The HLD skills (`hld`, `hld-reuse-plan`, `hld-data-security`, `hld-api-contract`, `hld-test-plan`, `hld-outside-app`, `hld-pr-slicing`) read this file to learn where this repo keeps things. Keep it short. Every path must exist on the integration branch. Write "None" for an area the repo doesn't have.
+The HLD skills (`hld`, `hld-reuse-plan`, `hld-data-security`, `hld-api-contract`, `hld-test-plan`, `hld-outside-app`, `hld-pr-slicing`, `hld-tasking`) read this file to learn where this repo keeps things. Keep it short. Every path must exist on the integration branch. Write "None" for an area the repo doesn't have.
 
 ## Basics
 - Integration branch: <dev | main>; PRs target it.
@@ -43,6 +43,12 @@ The HLD skills (`hld`, `hld-reuse-plan`, `hld-data-security`, `hld-api-contract`
 ## Release flow
 - <for example "dev → staging → main, Tia approves staging/main">
 - Orchestrator: <the agent that runs this repo's workflow, e.g. Pawsie>
+
+## Tasking (hld-tasking)
+- Issue title format: <default "[<milestone short name>] PR <letter>: <name>">
+- Area labels: <for example frontend, backend, db, e2e>
+- Linking: <how issues and PRs reference each other, and any forbidden keywords, e.g. "Issue: #N in PRs; never Closes/Fixes/Resolves">
+- Required reference links in every issue: <for example PRD, every design file, HLD, as ClickUp URLs>
 
 ## Complexity (extra criteria for model routing)
 - <repo-specific signs a feature is complex>
