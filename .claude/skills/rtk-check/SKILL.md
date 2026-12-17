@@ -5,7 +5,7 @@ description: Check how rtk (the Bash-output compressor in agent containers) is d
 
 # rtk check
 
-A read-only health and savings report for [rtk](https://github.com/rtk-ai/rtk), set up by `/add-rtk`. It reads Claude transcripts, so it covers Claude agents; Codex or Cursor groups show only wiring and measured savings. Background and why we use it: `FORK-README.md`, section 7.
+A read-only health and savings report for [rtk](https://github.com/rtk-ai/rtk), set up by `/add-rtk`. It reads Claude transcripts for the rewrite and error lines. For Cursor it counts completed shell calls and how many printed `rtk: command not found` (that number should stay 0). Savings are listed per provider database (Claude, Cursor, Codex). Background and why we use it: `FORK-README.md`, section 7.
 
 ## Step 1 — Run the report
 

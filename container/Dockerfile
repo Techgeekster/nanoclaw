@@ -130,6 +130,12 @@ RUN --mount=type=cache,target=/root/.cache/pnpm \
 RUN printf '#!/bin/sh\nexec bun /app/src/cli/ncl.ts "$@"\n' > /usr/local/bin/ncl && \
     chmod +x /usr/local/bin/ncl
 
+# ---- rtk wrapper (fork) -------------------------------------------------------
+# Puts `rtk` on the image PATH so commands the rtk hook rewrites also run under
+# Cursor and Codex. The binary is the per-group mount at /workspace/extra/rtk.
+COPY rtk-wrapper.sh /usr/local/bin/rtk
+RUN chmod 0755 /usr/local/bin/rtk
+
 # ---- Entrypoint --------------------------------------------------------------
 COPY entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh

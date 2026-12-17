@@ -26,7 +26,13 @@ ROOT = os.getcwd()
 SESSIONS = os.path.join(ROOT, "data", "v2-sessions")
 RTK_BIN = os.path.expanduser("~/.local/share/nanoclaw-tools/rtk/rtk")
 CONTAINER_RTK = "/workspace/extra/rtk"
-DB_REL = os.path.join(".claude-shared", "rtk", "history.db")
+# One persistent rtk database per provider state dir: Claude sets RTK_DB_PATH in
+# settings.json; on Cursor and Codex the image's rtk wrapper picks their dir.
+DB_RELS = {
+    "claude": os.path.join(".claude-shared", "rtk", "history.db"),
+    "cursor": os.path.join(".cursor-shared", "rtk", "history.db"),
+    "codex": os.path.join(".codex-shared", "rtk", "history.db"),
+}
 
 
 def q(sql):
@@ -149,8 +155,8 @@ def scan_transcripts(group_dir, since):
     return stats, filters, untouched
 
 
-def measured_savings(group_dir):
-    db = os.path.join(group_dir, DB_REL)
+def measured_savings(group_dir, rel):
+    db = os.path.join(group_dir, rel)
     if not os.path.exists(db) or not os.access(RTK_BIN, os.X_OK):
         return None
     out = subprocess.run(
@@ -163,6 +169,42 @@ def measured_savings(group_dir):
         return None
 
 
+SINCE = None  # set in main()
+
+
+def cursor_rtk_misses(group_dir):
+    """Cursor has no Claude transcript: count its completed shell calls since
+    --since, and how many printed "rtk: command not found" (PATH broken)."""
+    import sqlite3
+    out = {}
+    dbs = glob.glob(os.path.join(group_dir, ".cursor-shared", "projects", "*", "sdk-agent-store", "*", "index.db"))
+    missing = shells = 0
+    for db in dbs:
+        try:
+            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+            rows = con.execute(
+                "select payload_json from run_events where created_at >= ? and payload_json like '%\"name\":\"shell\"%'",
+                (SINCE.isoformat(),),
+            ).fetchall()
+        except sqlite3.Error:
+            continue
+        for (payload,) in rows:
+            try:
+                msg = json.loads(payload).get("message") or {}
+            except ValueError:
+                continue
+            if msg.get("name") != "shell" or msg.get("status") != "completed":
+                continue
+            shells += 1
+            val = (msg.get("result") or {}).get("value") or {}
+            text = (val.get("stdout") or "") + (val.get("stderr") or "")
+            if "rtk: command not found" in text or "rtk: not found" in text:
+                missing += 1
+    if shells:
+        out["cursor"] = (missing, shells)
+    return out
+
+
 def pct(a, b):
     return f"{100 * a / b:.1f}%" if b else "-"
 
@@ -172,6 +214,8 @@ def main():
     ap.add_argument("--since", default=(dt.date.today() - dt.timedelta(days=7)).isoformat())
     args = ap.parse_args()
     since = dt.datetime.fromisoformat(args.since)
+    global SINCE
+    SINCE = since
 
     if not os.path.isdir(SESSIONS):
         sys.exit("Run from the NanoClaw project root.")
@@ -199,12 +243,18 @@ def main():
             print("   rtk filters used: " + ", ".join(f"{k} {v}" for k, v in filters.most_common(8)))
         if untouched:
             print("   most common commands rtk left alone: " + ", ".join(f"{k} {v}" for k, v in untouched.most_common(8)))
-        s = measured_savings(gdir)
-        if s and s.get("total_commands"):
-            print(f"   measured savings: {s['total_commands']} commands, {s['total_input']:,} -> {s['total_output']:,} tokens,"
-                  f" saved {s['total_saved']:,} ({s['avg_savings_pct']:.1f}% avg)")
-        else:
+        any_savings = False
+        for provider, rel in DB_RELS.items():
+            s = measured_savings(gdir, rel)
+            if s and s.get("total_commands"):
+                any_savings = True
+                print(f"   measured savings ({provider}): {s['total_commands']} commands,"
+                      f" {s['total_input']:,} -> {s['total_output']:,} tokens,"
+                      f" saved {s['total_saved']:,} ({s['avg_savings_pct']:.1f}% avg)")
+        if not any_savings:
             print("   measured savings: no persistent data yet")
+        for prov, missing in cursor_rtk_misses(gdir).items():
+            print(f"   {prov} shells: {missing[1]} completed, rtk-not-found {missing[0]}")
         print()
 
 
