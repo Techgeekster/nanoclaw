@@ -103,7 +103,7 @@ Ruby's main conversations stay small. Anything large (writing code, reviews, res
 - **Sub-agents** default to *standard*. An agent can name a different tier for a sub-agent.
 - **Tasks** can choose `--model light|standard|heavy|premium` (or `haiku|sonnet|opus|fable`). Watchers and backups use light, research and briefings use standard.
 - **Premium** (Fable on Claude) is blocked for sub-agents and tasks unless Tia approves it, on every provider.
-- **Provider fallback:** when Claude is out of usage, Ruby keeps working on Codex, then Cursor (section 7).
+- **Provider fallback:** when Claude is out of usage, Ruby keeps working on Cursor (section 7). Codex is skipped since 2026-12-16.
 - **rtk** shrinks command output before agents read it, on Claude, Codex and Cursor (section 7).
 - **Autocompact at 400k tokens**, so long sessions don't keep losing detail (section 7).
 
@@ -184,6 +184,7 @@ These are the easiest things to lose. If you rebuild the install, recreate them.
 | `USAGE_MONITOR_GROUPS` | `dm-with-tia` | Agent groups whose containers report Claude and ChatGPT usage (see "Usage monitor" below). (2026-12-03) |
 | `USAGE_TOPIC_CHANNELS` | `general,paw-savvy,home-assistant` | Discord channels whose topic shows live usage. The bot wired to each channel needs Manage Channels there. (2026-12-03) |
 | `PROVIDER_FALLBACK_GROUPS` | `dm-with-tia` | Agent groups that switch to Codex, then Cursor, when Claude is out of usage (see "Provider fallback" below). Empty means off. (2026-12-03) |
+| `PROVIDER_FALLBACK_SKIP` | `codex` | Providers left out of the fallback chain, so Ruby goes Claude → Cursor. A group's own provider is never skipped. Read live, but only the code from 2026-12-16 on knows it. *Why:* on 2026-12-16 Claude ran out of credits, Ruby moved to Codex (ChatGPT Go), and Codex couldn't handle her work. Remove the line to put Codex back. (2026-12-16) |
 
 ### rtk: compressed command output for agents (2026-12-03)
 
@@ -223,6 +224,8 @@ These are the easiest things to lose. If you rebuild the install, recreate them.
 **What it is.** When Ruby can't use Claude because of a usage limit, the same conversation continues on Codex (ChatGPT subscription). If Codex is also out, it continues on Cursor: first the Anthropic models billed through Cursor, then `composer-2.5` once Cursor's premium usage is out too. Each provider is used again as soon as its usage resets. Every switch and every return is announced in Tia's DM, and replies sent on a fallback end with a small `(via Codex · gpt-6-luna)` tag.
 
 **Why.** Tia wants Ruby to keep working when the Claude 5-hour or weekly window runs out. Design and decisions: `docs/plans/provider-fallback.md`.
+
+**Codex skipped (2026-12-16).** `PROVIDER_FALLBACK_SKIP=codex` in `.env` takes Codex out of the chain, so Ruby goes straight from Claude to Cursor. *Why:* the first real Claude outage put Ruby on Codex (Go plan), which couldn't handle her tasks. `chainFor` in `-core.ts` drops skipped providers (never the group's own), and the 60-second switch-back check moves an idle session that is still on a skipped provider onto the best available one. The rest of this section still describes Codex, which applies again if the line is removed.
 
 **What triggers it.** Only usage problems: Claude rate-limit and out-of-credits rejections and API overload (529); Codex rate-limit or quota errors; Cursor usage-limit errors. Auth errors, tool errors and timeouts never switch providers.
 

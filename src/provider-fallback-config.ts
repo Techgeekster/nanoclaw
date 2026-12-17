@@ -58,6 +58,15 @@ export function providerFallbackGroups(): Set<string> {
   return new Set(readList('PROVIDER_FALLBACK_GROUPS'));
 }
 
+/**
+ * Providers left out of the fallback chain (PROVIDER_FALLBACK_SKIP, e.g. "codex").
+ * A group's own provider is never skipped. Added 2026-12-16: Codex on the Go plan
+ * couldn't handle Ruby's work, so Tia wants Claude → Cursor only.
+ */
+export function providerFallbackSkip(): Set<string> {
+  return new Set(readList('PROVIDER_FALLBACK_SKIP').map((s) => s.toLowerCase()));
+}
+
 export function stageProvider(stage: Stage): string {
   return stage.startsWith('cursor') ? 'cursor' : stage;
 }

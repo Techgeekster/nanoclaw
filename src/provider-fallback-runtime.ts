@@ -110,7 +110,9 @@ export async function sweepProviderFallback(deps: SweepDeps = defaultDeps): Prom
     const primary = await deps.primaryOf(rec.agentGroupId);
     const selection = selectStage({ state, kind: sessionKind(session), plan, table, primary, now });
     if (!selection || selection.stage === rec.stage) continue;
-    const better = stageIndex(selection.stage, primary) < stageIndex(rec.stage, primary);
+    // A stage that is no longer in the chain (PROVIDER_FALLBACK_SKIP) counts as worse than any.
+    const currentIndex = stageIndex(rec.stage, primary);
+    const better = currentIndex < 0 || stageIndex(selection.stage, primary) < currentIndex;
     if (!better && !isBlocked(state, rec.stage, now)) continue;
     if (!(await deps.isIdle(session))) continue;
     deps.stop(sessionId, better ? 'provider-fallback-return' : 'provider-fallback-move');

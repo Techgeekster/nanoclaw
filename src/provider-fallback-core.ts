@@ -28,6 +28,7 @@ import {
   loadModelTiers,
   planAllowsCodexCoding,
   providerFallbackGroups,
+  providerFallbackSkip,
   resolveTierModel,
   STAGES,
   stageLabel,
@@ -248,11 +249,15 @@ export function sessionKind(session: Pick<Session, 'messaging_group_id'>): Sessi
   return session.messaging_group_id ? 'chat' : 'work';
 }
 
-/** The fixed chain, with the group's own provider moved to the front. */
-export function chainFor(primaryProvider: string): Stage[] {
+/**
+ * The fixed chain, with the group's own provider moved to the front and any
+ * provider in PROVIDER_FALLBACK_SKIP left out (never the group's own).
+ */
+export function chainFor(primaryProvider: string, skip: Set<string> = providerFallbackSkip()): Stage[] {
   const p = primaryProvider.toLowerCase();
   const first = STAGES.filter((s) => stageProvider(s) === p);
-  return [...first, ...STAGES.filter((s) => !first.includes(s))];
+  const rest = STAGES.filter((s) => !first.includes(s) && !skip.has(stageProvider(s)));
+  return [...first, ...rest];
 }
 
 export interface Selection {

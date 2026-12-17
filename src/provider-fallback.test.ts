@@ -67,6 +67,7 @@ afterEach(() => {
   _setFallbackPathsForTesting({});
   onStageChange(null);
   delete process.env.PROVIDER_FALLBACK_GROUPS;
+  delete process.env.PROVIDER_FALLBACK_SKIP;
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -207,6 +208,15 @@ describe('chain selection', () => {
     expect(pick(['claude', 'codex'], 'chat', 'go')).toBe('cursor:premium');
     expect(pick(['claude', 'codex', 'cursor:premium'], 'chat', 'go')).toBe('cursor:composer');
     expect(pick(['claude', 'codex', 'cursor:premium', 'cursor:composer'], 'chat', 'go')).toBeNull();
+  });
+
+  it('PROVIDER_FALLBACK_SKIP=codex: Claude → Cursor premium → Cursor composer', () => {
+    process.env.PROVIDER_FALLBACK_SKIP = 'codex';
+    expect(chainFor('claude')).toEqual(['claude', 'cursor:premium', 'cursor:composer']);
+    expect(pick(['claude'], 'chat', 'go')).toBe('cursor:premium');
+    expect(pick(['claude', 'cursor:premium'], 'chat', 'go')).toBe('cursor:composer');
+    // A group's own provider is never skipped.
+    expect(chainFor('codex')[0]).toBe('codex');
   });
 
   it('Go or unknown plan: tasks and sub-agents skip Codex', () => {
@@ -496,6 +506,13 @@ describe('switch-back sweep', () => {
     });
     const d = deps({ now: () => new Date(NOW.getTime() + 10 * MIN) });
     expect(await sweepProviderFallback(d)).toBe(1);
+  });
+
+  it('moves an idle session off Codex once Codex is skipped, while Claude is still blocked', async () => {
+    process.env.PROVIDER_FALLBACK_SKIP = 'codex';
+    const d = deps({ now: () => new Date(NOW.getTime() + 10 * MIN) });
+    expect(await sweepProviderFallback(d)).toBe(1);
+    expect(d.stopped).toEqual(['sess-1']);
   });
 });
 

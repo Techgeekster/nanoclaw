@@ -153,7 +153,8 @@ export function switchNotice(
   const reasons: string[] = [];
   // Every stage ahead of the new one that is blocked explains the switch.
   for (const s of STAGES) {
-    if (stageIndex(s, primary) >= stageIndex(to.stage, primary)) continue;
+    const i = stageIndex(s, primary);
+    if (i < 0 || i >= stageIndex(to.stage, primary)) continue;
     const r = blockReason(s, blocks[s], timezone);
     if (r) reasons.push(r);
   }
