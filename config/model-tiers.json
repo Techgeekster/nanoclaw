@@ -1,9 +1,10 @@
 {
-  "_comment": "Model tier table for provider fallback (docs/plans/provider-fallback.md, approved by Tia 2026-12-03). Read by src/provider-fallback-config.ts at every container spawn; edits take effect on the next spawn. Codex has no 'max' effort: premium uses 'xhigh', its highest. codex.coding is the Plus/Pro coding-model column; it stays null until it is rebuilt from the live codex/models list and approved, and while it is null Codex is used for chat only.",
+  "_comment": "Model tier table for provider fallback (docs/plans/provider-fallback.md, approved by Tia 2026-12-03). Read by src/provider-fallback-config.ts at every container spawn; edits take effect on the next spawn. Codex has no 'max' effort: premium uses 'xhigh', its highest. codex.coding is the Plus/Pro coding-model column; it stays null until it is rebuilt from the live codex/models list and approved, and while it is null Codex is used for chat only. cursorOpusFolders (Tia, 2026-12-17): those groups run the heavy Cursor model (Opus) for the session when the fallback is Cursor's premium stage, including a task that does not name a tier. Other groups keep chatTier/workTier. A named tier still resolves through the Cursor column.",
   "tiers": ["light", "standard", "heavy", "premium"],
   "aliases": { "haiku": "light", "sonnet": "standard", "opus": "heavy", "fable": "premium" },
   "chatTier": "heavy",
   "workTier": "standard",
+  "cursorOpusFolders": ["dm-with-tia", "pawsavvy"],
   "claude": {
     "light": { "model": "haiku" },
     "standard": { "model": "sonnet" },

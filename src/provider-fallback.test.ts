@@ -134,6 +134,7 @@ describe('model tiers', () => {
 
   it('rejects an incomplete table', () => {
     expect(() => validateModelTiers({ claude: {} })).toThrow(/claude/);
+    expect(() => validateModelTiers({ ...DEFAULT_MODEL_TIERS, cursorOpusFolders: [1] })).toThrow(/cursorOpusFolders/);
   });
 
   it('plan scoping: only plus/pro allow Codex coding', () => {
@@ -324,13 +325,67 @@ describe('spawn hook', () => {
     );
   });
 
-  it('sends a task session past Codex on a Go plan, at the standard tier', () => {
+  it('Ruby and Pawsie task sessions fall back to Cursor Opus; other groups keep work-tier routing', () => {
     writePlan('go');
+    process.env.PROVIDER_FALLBACK_GROUPS = 'dm-with-tia,pawsavvy,other';
+    process.env.PROVIDER_FALLBACK_SKIP = 'codex';
     updateFallbackState((s) => recordBlock(s, 'claude', { reason: 'quota' }, NOW));
     const task = session({ id: 'sess-task', messaging_group_id: null, thread_id: '__tasks__:t-abc123' });
-    const out = applyProviderFallbackAtSpawn(task, ruby, config(), NOW);
-    expect(out).toMatchObject({ provider: 'cursor', model: 'claude-sonnet-5-5' });
-    expect(_getSpawnChoiceForTesting('sess-task')?.tier).toBe('standard');
+    const rubyOut = applyProviderFallbackAtSpawn(task, ruby, config(), NOW);
+    expect(rubyOut).toMatchObject({ provider: 'cursor', model: 'claude-opus-5-5' });
+    expect(_getSpawnChoiceForTesting('sess-task')?.tier).toBe('heavy');
+    // A named tier still resolves through the column (standard stays Sonnet).
+    expect(JSON.parse(providerFallbackContainerEnv('sess-task').NANOCLAW_MODEL_TIERS).standard).toBe(
+      'claude-sonnet-5-5',
+    );
+
+    const pawsie: AgentGroup = { ...ruby, id: 'ag-pawsie', name: 'Pawsie', folder: 'pawsavvy' };
+    const pawsieTask = session({ id: 'sess-pawsie', agent_group_id: 'ag-pawsie', messaging_group_id: null });
+    expect(applyProviderFallbackAtSpawn(pawsieTask, pawsie, config(), NOW)).toMatchObject({
+      provider: 'cursor',
+      model: 'claude-opus-5-5',
+    });
+
+    const other: AgentGroup = { ...ruby, id: 'ag-other', name: 'Other', folder: 'other' };
+    const otherWork = session({ id: 'sess-other', agent_group_id: 'ag-other', messaging_group_id: null });
+    const otherChat = session({ id: 'sess-other-chat', agent_group_id: 'ag-other' });
+    expect(applyProviderFallbackAtSpawn(otherWork, other, config(), NOW)).toMatchObject({
+      provider: 'cursor',
+      model: 'claude-sonnet-5-5',
+    });
+    expect(_getSpawnChoiceForTesting('sess-other')?.tier).toBe('standard');
+    expect(applyProviderFallbackAtSpawn(otherChat, other, config(), NOW)).toMatchObject({
+      provider: 'cursor',
+      model: 'claude-opus-5-5',
+    });
+    expect(_getSpawnChoiceForTesting('sess-other-chat')?.tier).toBe('heavy');
+  });
+
+  it('when Cursor premium is exhausted, Ruby uses Composer', () => {
+    writePlan('go');
+    updateFallbackState((s) => {
+      recordBlock(s, 'claude', { reason: 'quota' }, NOW);
+      recordBlock(s, 'cursor:premium', { reason: 'usage' }, NOW);
+    });
+    const task = session({ id: 'sess-comp', messaging_group_id: null });
+    expect(applyProviderFallbackAtSpawn(task, ruby, config(), NOW)).toMatchObject({
+      provider: 'cursor',
+      model: 'composer-2.5',
+    });
+  });
+
+  it('when Opus is unavailable on Cursor, Ruby uses the heavy GPT model', () => {
+    writePlan('go');
+    updateFallbackState((s) => {
+      recordBlock(s, 'claude', { reason: 'quota' }, NOW);
+      s.unavailableModels['claude-opus-5-5'] = new Date(NOW.getTime() + 60 * MIN).toISOString();
+    });
+    const task = session({ id: 'sess-gpt', messaging_group_id: null });
+    expect(applyProviderFallbackAtSpawn(task, ruby, config(), NOW)).toMatchObject({
+      provider: 'cursor',
+      model: 'gpt-6.2-sol',
+      effort: 'high',
+    });
   });
 
   it('a session pinned to a provider is left alone', () => {

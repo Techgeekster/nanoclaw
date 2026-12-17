@@ -1,6 +1,6 @@
 ---
 name: hld
-description: Write or update a High-Level Design (HLD) for any repo. Use whenever an HLD is created or revised, after the PRD and design are final and before tasking. Reads the repo's HLD profile, decides the model for the first pass (asks Tia about Fable when the feature is complex), then runs the required HLD skills in order (reuse plan, data and security, API contract, test plan, outside the app, PR plan).
+description: Write or update a High-Level Design (HLD) for any repo. Use whenever an HLD is created or revised, after the PRD and design are final and before tasking. Reads the repo's HLD profile, decides the model for the first pass (Opus when Ruby or Pawsie is on the Cursor fallback; otherwise asks Tia about Fable when the feature is complex), then runs the required HLD skills in order (reuse plan, data and security, API contract, test plan, outside the app, PR plan).
 ---
 
 # HLD
@@ -26,6 +26,8 @@ Also read the repo's root `AGENTS.md`, or `CLAUDE.md` if there's no `AGENTS.md`.
 **If the repo has no profile:** stop and write one first, from the template in `profile-template.md` next to this skill. Fill it in from the code, then show it to Tia along with the HLD. Never guess paths.
 
 ## 1. Model routing (before the HLD task starts)
+
+**Cursor fallback (Ruby and Pawsie).** If you are Ruby or Pawsie and your system prompt says you are running on Cursor, use Opus for this HLD, first pass and revisions. Do not ask about Fable. Every other agent uses the routing below.
 
 The orchestrator scores the feature from the PRD and design. The feature is **complex** if two or more of these are true, plus any extra criteria in the profile's "Complexity" section:
 

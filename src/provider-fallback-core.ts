@@ -373,18 +373,25 @@ export function effectiveChoice(args: {
   state: FallbackState;
   primary: string;
   primaryModel: string | undefined;
+  /** Agent-group folder. Cursor Opus pin applies only to cursorOpusFolders. */
+  folder?: string;
   now: Date;
 }): EffectiveChoice {
   const { selection, table } = args;
-  const tier = sessionTier(args.kind, table);
+  const isFallback =
+    stageProvider(selection.stage) !== args.primary.toLowerCase() || selection.stage === 'cursor:composer';
+  // Ruby and Pawsie stay on Opus when Cursor's premium models are the fallback.
+  // Other groups keep chat (heavy) / work (standard). Named tiers still use tierModels.
+  const tier =
+    isFallback && selection.stage === 'cursor:premium' && !!args.folder && table.cursorOpusFolders.includes(args.folder)
+      ? 'heavy'
+      : sessionTier(args.kind, table);
   const opts = { codexCoding: selection.codexCoding, unavailableModels: unavailableSet(args.state, args.now) };
   const tierModels = {} as Record<Tier, string>;
   for (const t of TIERS) {
     const m = resolveTierModel(table, selection.stage, t, opts);
     tierModels[t] = m?.model ?? '';
   }
-  const isFallback =
-    stageProvider(selection.stage) !== args.primary.toLowerCase() || selection.stage === 'cursor:composer';
   if (!isFallback) {
     // The group's own provider and model, untouched.
     return {
@@ -475,6 +482,7 @@ export function applyProviderFallbackAtSpawn(
         state,
         primary,
         primaryModel: config.model || DEFAULT_MODEL || undefined,
+        folder: agentGroup.folder,
         now,
       });
       const prev = state.sessions[session.id];

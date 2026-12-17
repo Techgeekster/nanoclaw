@@ -38,6 +38,13 @@ export interface ModelTierTable {
   aliases: Record<string, Tier>;
   chatTier: Tier;
   workTier: Tier;
+  /**
+   * Agent-group folders whose Cursor premium fallback runs the heavy (Opus)
+   * model for the session, including a task that does not name a tier.
+   * Other groups keep chatTier / workTier. A named tier still resolves
+   * through the Cursor column.
+   */
+  cursorOpusFolders: string[];
   claude: TierColumn;
   codex: { chat: TierColumn; coding: TierColumn | null };
   cursor: { premium: TierColumn; gptFallback: TierColumn; composer: TierColumn };
@@ -83,6 +90,14 @@ export function stageLabel(stage: Stage): string {
   return providerLabel(stage);
 }
 
+function readFolderList(v: unknown): string[] {
+  if (v === undefined) return [];
+  if (!Array.isArray(v) || v.some((x) => typeof x !== 'string' || x.trim() === '')) {
+    throw new Error('model tiers: cursorOpusFolders must be a list of agent-group folders');
+  }
+  return v.map((x: string) => x.trim());
+}
+
 function isTierColumn(v: unknown): v is TierColumn {
   if (!v || typeof v !== 'object') return false;
   const o = v as Record<string, unknown>;
@@ -109,11 +124,13 @@ export function validateModelTiers(raw: unknown): ModelTierTable {
   const aliases = (t.aliases && typeof t.aliases === 'object' ? t.aliases : {}) as Record<string, Tier>;
   const chatTier = TIERS.includes(t.chatTier as Tier) ? (t.chatTier as Tier) : 'heavy';
   const workTier = TIERS.includes(t.workTier as Tier) ? (t.workTier as Tier) : 'standard';
+  const cursorOpusFolders = readFolderList(t.cursorOpusFolders);
   return {
     tiers: [...TIERS],
     aliases,
     chatTier,
     workTier,
+    cursorOpusFolders,
     claude: t.claude as TierColumn,
     codex: { chat: codex.chat as TierColumn, coding: (codex.coding as TierColumn | null | undefined) ?? null },
     cursor: {
@@ -130,6 +147,7 @@ export const DEFAULT_MODEL_TIERS: ModelTierTable = {
   aliases: { haiku: 'light', sonnet: 'standard', opus: 'heavy', fable: 'premium' },
   chatTier: 'heavy',
   workTier: 'standard',
+  cursorOpusFolders: ['dm-with-tia', 'pawsavvy'],
   claude: {
     light: { model: 'haiku' },
     standard: { model: 'sonnet' },
