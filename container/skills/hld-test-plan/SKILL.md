@@ -38,7 +38,8 @@ Every answer in the data and security threat check gets a test.
 The rows of the test-plan doc Tia gets at "ready to test":
 - only what this feature changes;
 - each row with a Why column;
-- written against the environment named in the profile's release flow.
+- written against the environment named in the profile's release flow;
+- any check that needs an agent says "ask the orchestrator" (whoever runs this repo's workflow, named in the profile), never a specific agent by name.
 
 ## 5. HLD section
 

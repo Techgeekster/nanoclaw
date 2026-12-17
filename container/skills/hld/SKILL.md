@@ -76,4 +76,15 @@ A section may be "N/A" only with a one-line reason, for example "no stored data 
 
 - Gather every skill's questions for Tia into one list at the top of the HLD.
 - Mark the HLD `[DRAFT]` until Tia approves it.
+- Never ask Tia something the profile or the code already answers. If the profile is missing it, add it to the profile instead of asking.
 - Tasking starts from the PR plan's waves.
+
+## 4. Fold in Tia's answers (before marking it final)
+
+Appending her answers at the top is not enough: workers build from the sections, not from the question list.
+
+1. For each answer, find every section it changes (reuse plan, data and security, API contract, test plan, outside the app, PR plan, config tables) and rewrite those parts to match. An answer that differs from the recommendation usually changes several sections. For example, a self-hosted font is also a new public asset with a license, and a "only Tia sets the secret" answer changes the config table's "Who sets it" column.
+2. Rewrite each question as its decision ("Font: self-hosted Inter (Tia, 12-17)"), and remove the recommendation text that no longer applies.
+3. Update the status lines: remove "draft until Tia approves" and "nothing here is published" once it's approved and published, and mark it `[FINALIZED]`.
+4. Recheck anything time-bound against the repo: open PRs the plan mentions, the baseline commit, and environment facts.
+5. Last, read the HLD top to bottom once for contradictions between sections. Fix them before publishing.

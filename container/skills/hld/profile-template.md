@@ -38,9 +38,11 @@ The HLD skills (`hld`, `hld-reuse-plan`, `hld-data-security`, `hld-api-contract`
 ## Outside the app (hld-outside-app)
 - Surfaces: <emails, links, redirects, public assets, release channels>
 - Environments: <list, URLs, where config lives>
+- What backs each environment: <for each one: database or project, API, sites, email sender; say which are shared, e.g. "staging uses the dev Supabase project">
 
 ## Release flow
 - <for example "dev → staging → main, Tia approves staging/main">
+- Orchestrator: <the agent that runs this repo's workflow, e.g. Pawsie>
 
 ## Complexity (extra criteria for model routing)
 - <repo-specific signs a feature is complex>

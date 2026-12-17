@@ -12,6 +12,7 @@ Local renders and green CI don't prove these work. An email image that renders l
 - **Read the repo's HLD profile** (`docs/hld-profile.md`), sections "Outside the app" and "Release flow".
 - **Follow the repo's existing homes** for email layout, asset serving, redirects and release packaging. The profile names them.
 - **Production config is Tia's call.** Any change to it is a question for her.
+- **Map each environment to what backs it** (database or project, API, sites, email sender) from the profile. Where two environments share one backing service, such as staging using the dev database, say what that means for every per-project item: scheduled jobs, webhooks, auth hooks, vault secrets and auth emails run once per project, so they serve only one of the environments sharing it. Never ask Tia whether environments share something the profile records; if the profile doesn't say, find out from the repo's config and add it to the profile.
 
 ## 1. Surfaces
 
