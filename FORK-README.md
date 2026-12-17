@@ -207,6 +207,8 @@ These are the easiest things to lose. If you rebuild the install, recreate them.
 
 **Maintenance.** The full procedure is in `.claude/skills/add-rtk/SKILL.md`, and removal is in `REMOVE.md`. If the agent image's default PATH ever changes, update the PATH line in each `settings.json`. Ruby's `weekly-rtk-savings-report` task (Saturdays 9:00, Haiku) DMs Tia her own rtk stats and rtk's rough estimate of how much of the Max 5x quota it preserves; the point is to see whether a smaller plan would be enough. Run the **`/rtk-check`** skill for a health and savings report per agent (`.claude/skills/rtk-check/`); it also explains how to keep savings data across container restarts.
 
+**New agent groups need all of add-rtk Step 4**, the `PreToolUse` hook as well as `PATH` and the env entries. Without the hook, rtk sits unused. *Why:* Pawsie (created 2026-12-16) got the mount, PATH and env but not the hook, so none of its ~1,800 Bash calls in its first day went through rtk. `/rtk-check` caught it as `hook=MISSING` and the hook was added 2026-12-17.
+
 ### Usage monitor: alerts and channel topics (2026-12-03)
 
 **What it is.** Live Claude and ChatGPT usage plus Cursor's availability, shown in the topic of #general, #paw-savvy and #home-assistant (e.g. `Claude 5h 11% · wk 14% · ChatGPT 22%/mo · Cursor ok · on Claude`), plus one DM to Tia when any usage window reaches 75%.
