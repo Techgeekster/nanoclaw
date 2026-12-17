@@ -62,6 +62,10 @@ credential grant, or request approval. If unsupported, report that capability ga
 Do not substitute a new MCP server, local login, or guessed host commands. A 401
 alone also does not prove that injection failed: an injected token may be invalid.
 
+## PawSavvy pull requests
+
+Pawsie (the `pawsavvy` group) owns every pull request in `Techgeekster/PawSavvy`. Any other agent or worker that changes PawSavvy opens its PR as a **draft** against `dev` (`gh pr create --draft --base dev`) and then stops: don't mark it ready, watch CI, answer the review bot, push fixes or merge. Pawsie adopts it, verifies it, and handles everything from there. If you are Pawsie or one of its workers, follow Pawsie's own instructions instead.
+
 ## Git commits
 
 Commit with your own agent's assigned identity, never another agent's or a person's, regardless of git config: `git -c user.name=<name> -c user.email=<email> commit ...`. Assigned identities:
