@@ -38,12 +38,15 @@ const FIRST_RUN_MS = 30 * 1000;
 const TIMEOUT_MS = 60 * 1000;
 
 function parseLine(text: string, label: RegExp): ClaudeWindow | undefined {
-  const re = new RegExp(`^\\s*${label.source}:\\s*(\\d+(?:\\.\\d+)?)%\\s*used(?:\\s*·\\s*resets\\s+(.+?))?\\s*$`, 'mi');
+  // Extra "· …" parts between "used" and "resets" ("· 1h 42m of 5h", "· day 7 of 7",
+  // added in Claude Code 2.1.34x) are skipped.
+  const re = new RegExp(`^\\s*${label.source}:\\s*(\\d+(?:\\.\\d+)?)%\\s*used\\b(.*)$`, 'mi');
   const m = text.match(re);
   if (!m) return undefined;
   const percent = Number(m[1]);
   if (!Number.isFinite(percent)) return undefined;
-  return m[2] ? { percent, resetsText: m[2].trim() } : { percent };
+  const resets = m[2].match(/·\s*resets\s+(.+?)\s*$/);
+  return resets ? { percent, resetsText: resets[1].trim() } : { percent };
 }
 
 /**

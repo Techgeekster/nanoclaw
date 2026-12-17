@@ -37,6 +37,19 @@ describe('parseClaudeUsage', () => {
     });
   });
 
+  it('reads the newer format with elapsed-time parts (Claude Code 2.1.34x)', () => {
+    const text = [
+      'Current session: 26% used · 1h 42m of 5h · resets Dec 15, 2:20am (America/Denver)',
+      'Current week (all models): 31% used · day 7 of 7 · resets Dec 15, 3am (America/Denver)',
+      'Current week (Fable): 0% used · resets Dec 15, 3am (America/Denver)',
+    ].join('\n');
+    expect(parseClaudeUsage(text)).toEqual({
+      session: { percent: 26, resetsText: 'Dec 15, 2:20am (America/Denver)' },
+      week: { percent: 31, resetsText: 'Dec 15, 3am (America/Denver)' },
+      fable: { percent: 0, resetsText: 'Dec 15, 3am (America/Denver)' },
+    });
+  });
+
   it('rejects the cost summary Claude Code prints without a subscription', () => {
     expect(parseClaudeUsage(COST_SUMMARY)).toBeNull();
   });
