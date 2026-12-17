@@ -260,7 +260,7 @@ These are the easiest things to lose. If you rebuild the install, recreate them.
 
 ### Extra agent providers: Codex and Cursor (2026-12-03)
 
-**What it is.** The Codex (ChatGPT) and Cursor providers are installed next to Claude, using upstream's `/add-codex` and `/add-cursor` skills unchanged. Codex signs in with Tia's ChatGPT subscription and Cursor with Tia's Cursor account. Both sets of credentials are in OneCLI. All agent groups still run on Claude (checked in the central DB on 2026-12-03), and `.env` keeps `DEFAULT_AGENT_PROVIDER=claude`.
+**What it is.** The Codex (ChatGPT) and Cursor providers are installed next to Claude, using upstream's `/add-codex` and `/add-cursor` skills (unchanged, apart from the Cursor follow-up fix of 2026-12-17 in section 8). Codex signs in with Tia's ChatGPT subscription and Cursor with Tia's Cursor account. Both sets of credentials are in OneCLI. All agent groups still run on Claude (checked in the central DB on 2026-12-03), and `.env` keeps `DEFAULT_AGENT_PROVIDER=claude`.
 
 **Why.** To compare other models and to serve as fallbacks when Claude is out of usage. The automatic fallback is described under "Provider fallback" above.
 
@@ -312,6 +312,8 @@ Each entry gives the commit(s) and the reason. Run `git log upstream/main..main`
 - **OneCLI CA-directory fix** (`4692664c`). *Why:* a Docker race could create a directory where a certificate file belongs and block every container from starting.
 - **Host tests ignore the real `.env`** (`18b4294d`). *Why:* local settings were changing test results.
 - **Wrap-nudge drift fix** (2026-12-12, `container/agent-runner/src/poll-loop.ts`, marked `fork: wrap-nudge drift fix`; test `poll-loop.wrap-nudge-drift.test.ts`). The "your reply was not wrapped in `<message>`" retry is now guarded by one per-query flag that the next result clears, instead of a flag stored in the per-turn queue. *Why:* the queue assumes one result per input, but the Claude SDK answers several messages sent during a busy turn in one result, so the queue fell behind. A stale retry entry then suppressed the nudge for a fresh unwrapped reply, and Home Assistant Manager's replies were silently dropped about every other time (it then blamed "delivery glitches"). Upstream still had the bug as of 2026-12-11. Drop this entry if upstream fixes it.
+
+- **Cursor: messages sent while the agent is busy go through right away** (2026-12-17, `container/agent-runner/src/providers/cursor.ts` and the same file in `.claude/skills/add-cursor/payload/`; test in `cursor.factory.test.ts`). When a message arrives during a Cursor run, the runner stops that run and immediately sends the message on the same Cursor conversation, with a note telling the agent to answer it, check anything it was in the middle of, and carry on. Messages that pile up while the run is stopping go out together. *Why:* the Cursor SDK can't add a message to a running run, so upstream queued follow-ups until the run ended. On 2026-12-17 Pawsie (on the Cursor fallback) sat on five of Tia's messages in #paw-savvy-development for over 10 minutes during one long run, showing "typing…" the whole time. Claude reads new messages between tool calls, so it never had this problem. This is the fork's first edit to the Cursor payload: if `/update-skills` or `/update-nanoclaw` brings back upstream's `cursor.ts`, re-apply it unless upstream now delivers follow-ups itself.
 
 **Dropped in the 2026-12-04 update because upstream now covers them:** a deleted transcript starting a fresh session (`b329d78f`), the container removal-race fix in `src/drivers/docker-driver.ts`, and logging "Stopping" only once per container (`e29a24ae`; upstream logs every stop on purpose).
 
@@ -368,9 +370,10 @@ Always use **`/update-nanoclaw`** in Claude Code. It's built for customized fork
    ncl groups config get --id <group-id>                       # rtk mount present
    jq '.env.PATH, .hooks.PreToolUse' data/v2-sessions/<group-id>/.claude-shared/settings.json
    ```
-4. **Upstream may now ship something this fork added** (per-task models, idle limits, Discord fixes, …). If so, prefer upstream's version, drop ours, and update section 8.
-5. **Re-stamp the upgrade marker** if you committed anything (see section 11).
-6. **Update this file:** the "Last reviewed" line, and anything that changed.
+4. **The Cursor provider still has the fork's follow-up interrupt** (`FOLLOW_UP_INTERRUPT_NOTE` in `container/agent-runner/src/providers/cursor.ts`; section 8, Reliability). A skill refresh can replace that file.
+5. **Upstream may now ship something this fork added** (per-task models, idle limits, Discord fixes, …). If so, prefer upstream's version, drop ours, and update section 8.
+6. **Re-stamp the upgrade marker** if you committed anything (see section 11).
+7. **Update this file:** the "Last reviewed" line, and anything that changed.
 
 **Known snags (2026-12-04 update):**
 - If validation fails refreshing Discord from a stale `channels` branch, run the update with `NANOCLAW_REGISTRY_REMOTE=upstream`. The fork's `channels` branch was 350 commits behind until it was synced on 2026-12-04; sync it again on GitHub if it falls behind.

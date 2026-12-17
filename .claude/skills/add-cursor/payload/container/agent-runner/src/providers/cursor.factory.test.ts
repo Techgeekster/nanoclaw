@@ -11,6 +11,7 @@ import {
   CURSOR_DISALLOWED_TOOLS,
   CURSOR_MEMORY_HOOK_COMMAND,
   CursorProvider,
+  FOLLOW_UP_INTERRUPT_NOTE,
   createContentLengthFetch,
   cursorAgentApi,
   cursorExecutionPolicySection,
@@ -552,6 +553,68 @@ describe('CursorProvider', () => {
       expect(sent[0]).toContain('factory-memory-sentinel');
       expect(sent[0]).toContain('initial');
       expect(sent[1]).toBe('wrap the answer');
+    } finally {
+      cursorAgentApi.create = original.create;
+      cursorAgentApi.resume = original.resume;
+    }
+  });
+
+  it('stops a running run for a follow-up and sends what queued up in one message', async () => {
+    const original = { ...cursorAgentApi };
+    const sent: string[] = [];
+    let cancels = 0;
+    let runStarted: () => void = () => {};
+    cursorAgentApi.create = async () =>
+      ({
+        agentId: 'agent-interrupt',
+        send: async (prompt: string) => {
+          sent.push(prompt);
+          const index = sent.length;
+          let finish: (result: { id: string; status: 'finished' | 'cancelled'; result?: string }) => void = () => {};
+          const done = new Promise<{ id: string; status: 'finished' | 'cancelled'; result?: string }>((resolve) => {
+            finish = resolve;
+          });
+          if (index === 1) runStarted();
+          else finish({ id: `run-${index}`, status: 'finished', result: `answered-${index}` });
+          return {
+            id: `run-${index}`,
+            supports: (op: string) => op === 'wait' || op === 'cancel',
+            wait: () => done,
+            cancel: async () => {
+              cancels++;
+              finish({ id: `run-${index}`, status: 'cancelled' });
+            },
+          };
+        },
+        close: () => {},
+      }) as never;
+    try {
+      const provider = new CursorProvider();
+      provider.registerMemorySessionHook(MEMORY_SESSION_HOOK);
+      const started = new Promise<void>((resolve) => {
+        runStarted = resolve;
+      });
+      const query = provider.query({ prompt: 'long task', cwd: agentDir });
+      const events: Array<{ type: string; text?: string | null }> = [];
+      const collecting = (async () => {
+        for await (const event of query.events) {
+          events.push(event);
+          if (events.filter((e) => e.type === 'result').length === 3) query.end();
+        }
+      })();
+      await started;
+      query.push('how is it going?');
+      query.push('also this');
+      await collecting;
+
+      expect(cancels).toBe(1);
+      expect(sent).toHaveLength(2);
+      expect(sent[1]).toBe(`${FOLLOW_UP_INTERRUPT_NOTE}\n\nhow is it going?\n\nalso this`);
+      expect(events.filter((e) => e.type === 'result')).toEqual([
+        { type: 'result', text: null },
+        { type: 'result', text: 'answered-2' },
+        { type: 'result', text: null },
+      ]);
     } finally {
       cursorAgentApi.create = original.create;
       cursorAgentApi.resume = original.resume;

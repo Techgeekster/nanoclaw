@@ -485,6 +485,11 @@ export const CURSOR_MEMORY_HOOK_COMMAND = 'bun /app/src/providers/cursor-hook.ts
 const STALE_SESSION_RE = /agent not found|unknown agent|no conversation|session.*not found/i;
 const ACTIVE_RUN_RE = /already has (?:an )?active run/i;
 
+export const FOLLOW_UP_INTERRUPT_NOTE =
+  '<system>New messages arrived while you were working, so your run was stopped to show them to you now. ' +
+  'Answer them first. Then check the state of anything you were in the middle of (a command that may not ' +
+  'have finished, a half-made edit) and carry on with the unfinished work, unless the messages say otherwise.</system>';
+
 /**
  * SDK entry points, overridable in unit tests so a fake Agent can drive
  * event mapping without `mock.module` leaking into the barrel registration test.
@@ -842,6 +847,11 @@ export class CursorProvider implements AgentProvider {
     let currentRun: Run | null = null;
     let cancelPromise: Promise<void> | null = null;
     let acceptingInput = true;
+    // The SDK cannot add a message to a running run, so a follow-up stops the
+    // run and is sent next on the same agent, which keeps the conversation.
+    let runActive = false;
+    let followUpArrived = false;
+    let interruptedForFollowUp = false;
     const pendingPrompts = [input.prompt];
     const options = this.agentOptions(input.cwd);
     const isInvalidSession = (err: unknown): boolean => this.isSessionInvalid(err);
@@ -887,7 +897,15 @@ export class CursorProvider implements AgentProvider {
         yield { type: 'init', continuation: agent.agentId };
 
         while (!aborted && pendingPrompts.length > 0) {
-          const prompt = pendingPrompts.shift()!;
+          // After an interruption, everything that queued up while the run
+          // was stopping goes out as one message, one result per input.
+          const batch = interruptedForFollowUp ? pendingPrompts.splice(0) : [pendingPrompts.shift()!];
+          const prompt = interruptedForFollowUp
+            ? [FOLLOW_UP_INTERRUPT_NOTE, ...batch].join('\n\n')
+            : batch[0]!;
+          interruptedForFollowUp = false;
+          followUpArrived = false;
+          runActive = true;
           yield { type: 'activity' };
           if (aborted) return;
 
@@ -907,6 +925,7 @@ export class CursorProvider implements AgentProvider {
             await cancelCurrentRun();
             return;
           }
+          if (followUpArrived) void cancelCurrentRun();
 
           let streamed = '';
           if (run.supports('stream')) {
@@ -940,8 +959,18 @@ export class CursorProvider implements AgentProvider {
           }
           currentRun = null;
           cancelPromise = null;
+          runActive = false;
           if (aborted) return;
 
+          if (result.status === 'cancelled' && followUpArrived) {
+            // Text from the stopped run was already delivered mid-turn; each
+            // input still gets one result so the poll loop's turn queue stays aligned.
+            log(`Run ${run.id} stopped to deliver a follow-up message`);
+            interruptedForFollowUp = true;
+            for (let i = 0; i < batch.length; i++) yield { type: 'result', text: null };
+            continue;
+          }
+          const extraResults = batch.length - 1;
           if (result.status === 'cancelled') {
             yield { type: 'error', message: 'Cancelled', retryable: false };
             yield failedResult('Cancelled');
@@ -955,6 +984,7 @@ export class CursorProvider implements AgentProvider {
           } else {
             yield { type: 'result', text: result.result ?? (streamed || null) };
           }
+          for (let i = 0; i < extraResults; i++) yield { type: 'result', text: null };
         }
       } catch (err) {
         if (aborted) return;
@@ -990,7 +1020,11 @@ export class CursorProvider implements AgentProvider {
 
     return {
       push(message) {
-        if (acceptingInput && !aborted) pendingPrompts.push(message);
+        if (!acceptingInput || aborted) return;
+        pendingPrompts.push(message);
+        if (!runActive) return;
+        followUpArrived = true;
+        if (currentRun) void cancelCurrentRun();
       },
       end() {
         acceptingInput = false;
