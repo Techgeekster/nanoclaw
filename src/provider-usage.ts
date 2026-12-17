@@ -20,7 +20,7 @@
 import fs from 'fs';
 import path from 'path';
 
-import { DATA_DIR, DEFAULT_AGENT_PROVIDER, TIMEZONE } from './config.js';
+import { DATA_DIR, DEFAULT_AGENT_PROVIDER, GROUPS_DIR, TIMEZONE } from './config.js';
 import { getAgentGroup } from './db/agent-groups.js';
 import { getContainerConfig } from './db/container-configs.js';
 import { getMessagingGroupsByChannel } from './db/messaging-groups.js';
@@ -339,6 +339,48 @@ export interface ProviderUsageDeps {
   tokenFor: (instance: string) => string | undefined;
   /** Schedule a deferred topic retry; returns nothing. Tests stub this. */
   schedule: (ms: number, fn: () => void) => void;
+  /** When set, each save also writes `<groupsDir>/<folder>/.usage.json` for every agent group. */
+  groupsDir?: string;
+}
+
+/** File name of the agent-readable usage copy (`/workspace/agent/.usage.json` in the container). */
+export const AGENT_USAGE_FILE = '.usage.json';
+
+/**
+ * Fork: give every agent the current subscription usage (Claude 5-hour, week and Fable-week windows
+ * with reset times, ChatGPT, active provider) so it can plan big runs, e.g. the `hld` skill's Fable
+ * routing. Only numbers and reset times; no alert or topic bookkeeping. Best-effort: a failed write
+ * never breaks the usage pipeline.
+ */
+export function writeAgentUsage(groupsDir: string, state: UsageState): void {
+  const body =
+    JSON.stringify(
+      { claude: state.claude ?? null, chatgpt: state.chatgpt ?? null, provider: state.provider ?? null },
+      null,
+      2,
+    ) + '\n';
+  let folders: string[];
+  try {
+    folders = fs
+      .readdirSync(groupsDir, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => d.name);
+  } catch {
+    return;
+  }
+  for (const folder of folders) {
+    const target = path.join(groupsDir, folder, AGENT_USAGE_FILE);
+    try {
+      const tmp = `${target}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, body);
+      fs.renameSync(tmp, target);
+    } catch (err) {
+      log.warn('provider-usage: agent usage copy failed', {
+        folder,
+        err: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
 }
 
 export class ProviderUsageService {
@@ -364,6 +406,7 @@ export class ProviderUsageService {
     const tmp = `${this.deps.statePath}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n');
     fs.renameSync(tmp, this.deps.statePath);
+    if (this.deps.groupsDir) writeAgentUsage(this.deps.groupsDir, state);
   }
 
   /** Serialized entry point for a `usage_update` from `agentGroupId`. */
@@ -614,6 +657,7 @@ async function discordChannels(): Promise<Map<string, string[]>> {
 
 export const providerUsage = new ProviderUsageService({
   statePath: path.join(DATA_DIR, 'provider-usage.json'),
+  groupsDir: GROUPS_DIR,
   now: () => new Date(),
   timezone: TIMEZONE,
   fetch: (...args) => fetch(...args),

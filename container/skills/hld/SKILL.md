@@ -36,10 +36,24 @@ The orchestrator scores the feature from the PRD and design. The feature is **co
 - it involves auth, email, payments, an external service, or a data migration on production;
 - it spans more than one app or package.
 
-**If the feature is complex and Fable is available:**
-1. Ask Tia first, in one line: "The <feature> HLD looks complex (<criteria hit>). Fable would help get it right the first time. Can we use Fable for the first pass?"
-2. If she says yes, run the **first pass only** on Fable.
-3. Every revision runs on Opus.
+**If the feature is complex, check usage before asking.** Read `/workspace/agent/.usage.json`. The host refreshes it about every 5 minutes; its `claude.observedAt` says when. It holds:
+- `claude.session`: the 5-hour window, as `percent` and `resetsText`;
+- `claude.week`: the weekly window across all models;
+- `claude.fable`: the weekly Fable window;
+- `provider`: the provider running right now (`claude`, or a fallback).
+
+Pick a recommendation:
+- **Fable is unavailable** (`provider` isn't `claude`, or `claude.fable.percent` is 90 or more): recommend Opus now, or waiting for `claude.fable.resetsText`.
+- **The 5-hour session is at 60% or more and resets within about 2 hours:** a Fable HLD could hit the cap halfway. Recommend starting right after the reset, and give the time.
+- **Otherwise:** recommend starting now.
+
+Ask Tia once, with the numbers and your recommendation in the same message:
+
+> "The <feature> HLD looks complex (<criteria hit>). Fable would help get it right the first time. Usage: 5-hour <x>% (resets <time>), week <y>%, Fable week <z>% (resets <time>). I recommend <starting now | starting at <reset time + 5 min> so it doesn't hit the 5-hour cap | Opus, because Fable is unavailable until <time>>. If you have a usage reset you'd rather spend, say "now". Use Fable for the first pass?"
+
+1. **If she says yes,** run the **first pass only** on Fable, at the time she picked. If she picked the reset time, schedule the task with `--process-after`.
+2. **Every revision runs on Opus.**
+3. **If `.usage.json` is missing or more than 30 minutes old,** say so, and ask without the numbers.
 
 **Otherwise** use Opus. Never use Fable without Tia's yes for that HLD.
 

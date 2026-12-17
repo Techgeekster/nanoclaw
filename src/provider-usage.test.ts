@@ -15,6 +15,7 @@ import {
   ProviderUsageService,
   sanitizeUsageUpdate,
   topicDecision,
+  writeAgentUsage,
   type AlertRecord,
   type ProviderUsageDeps,
 } from './provider-usage.js';
@@ -255,5 +256,36 @@ describe('ProviderUsageService', () => {
       }) as unknown as typeof fetch,
     });
     await expect(svc.handle(update(10), 'ag-ruby')).resolves.toBeUndefined();
+  });
+});
+
+describe('writeAgentUsage', () => {
+  it('writes the usage numbers into every group folder, without alerts or topics', () => {
+    const groups = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-groups-'));
+    fs.mkdirSync(path.join(groups, 'a'));
+    fs.mkdirSync(path.join(groups, 'b'));
+    fs.writeFileSync(path.join(groups, 'not-a-dir.txt'), 'x');
+    writeAgentUsage(groups, {
+      alerts: { 'claude.session': { reset: 'x', percent: 76, at: 'y' } },
+      topics: {},
+      provider: 'claude',
+      claude: {
+        session: { percent: 73, resetsText: SESSION_RESET },
+        fable: { percent: 0, resetsText: 'Dec 22, 3am (America/Denver)' },
+        observedAt: '2026-12-17T18:29:39.988Z',
+      },
+    });
+    for (const folder of ['a', 'b']) {
+      const got = JSON.parse(fs.readFileSync(path.join(groups, folder, '.usage.json'), 'utf8'));
+      expect(got.claude.session.percent).toBe(73);
+      expect(got.claude.fable.resetsText).toContain('Dec 22');
+      expect(got.provider).toBe('claude');
+      expect(got.alerts).toBeUndefined();
+    }
+    fs.rmSync(groups, { recursive: true, force: true });
+  });
+
+  it('does nothing when the groups folder is missing', () => {
+    expect(() => writeAgentUsage('/nonexistent/groups-dir', { alerts: {}, topics: {} })).not.toThrow();
   });
 });
