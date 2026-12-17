@@ -64,4 +64,9 @@ alone also does not prove that injection failed: an injected token may be invali
 
 ## Git commits
 
-Every commit, from any skill or script, MUST use the email `tia.dillman+ruby@gmail.com` — no other email, regardless of git config: `git -c user.email=tia.dillman+ruby@gmail.com commit ...`. Amend before pushing if a commit used another address. The one exception: Pawsie (the `pawsavvy` group) and its workers commit as `Pawsie <pawsie@pawsavvy.net>`, which Tia verified on GitHub on 2026-12-16.
+Commit with your own agent's assigned identity, never another agent's or a person's, regardless of git config: `git -c user.name=<name> -c user.email=<email> commit ...`. Assigned identities:
+
+- Ruby (and Ruby's workers): `Ruby <tia.dillman+ruby@gmail.com>`
+- Pawsie (the `pawsavvy` group, and its workers): `Pawsie <pawsie@pawsavvy.net>`
+
+If your agent has no identity listed here, ask Tia before committing; don't borrow one. These addresses are verified on Tia's GitHub account, which Vercel preview deploys require. Amend before pushing if a commit used the wrong identity.
