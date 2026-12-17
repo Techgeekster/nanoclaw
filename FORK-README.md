@@ -382,7 +382,7 @@ Always use **`/update-nanoclaw`** in Claude Code. It's built for customized fork
 These apply to humans and to every Claude session or agent working on this fork.
 
 - **No action without explicit permission.** Never merge, push, deploy, delete, overwrite, or change settings or permissions unless Tia said to do *that specific thing*. A question ("why can't I merge?") is not permission, and permission for one action doesn't carry over to the next. *Why:* on 2026-10-19 a PR was admin-merged after Tia only asked why she couldn't merge.
-- **Every commit uses the email `tia.dillman+ruby@gmail.com`:** `git -c user.email=tia.dillman+ruby@gmail.com commit …`.
+- **Every commit to this repo uses Tia's GitHub noreply email `16390046+Techgeekster@users.noreply.github.com`** (also set in the repo's git config). *Why (2026-12-17):* the old `tia.dillman+ruby@gmail.com` address tripped GitHub's "Block command line pushes that expose my email", so Tia had to turn that off before every fork push. Agents committing to other repos keep their own identities (see `container/CLAUDE.md`).
 - **Agents always acknowledge.** Every message to an agent gets an immediate short reply, even just "On it." Silence is treated as a failure. Progress updates are one line.
 - **Reply only where the request came from.** Agents have many similar-looking destination names, and a wrong suffix posts into the wrong channel.
 - **Supply chain:** pnpm only installs package versions at least 3 days old. Don't bypass `minimumReleaseAge` or add `onlyBuiltDependencies` entries without approval. Apply the same caution to binaries like rtk.

@@ -362,4 +362,4 @@ bash setup/lib/restart.sh
 
 ## Git commits
 
-Every commit, from any skill or script, MUST use the email `tia.dillman+ruby@gmail.com` — no other email, regardless of git config: `git -c user.email=tia.dillman+ruby@gmail.com commit ...`. Amend before pushing if a commit used another address.
+Every commit to this NanoClaw repo, from any skill or script, MUST use Tia's GitHub noreply email `16390046+Techgeekster@users.noreply.github.com` (set in this repo's git config) — no other email: `git -c user.email=16390046+Techgeekster@users.noreply.github.com commit ...`. It avoids GitHub's private-email push block. Amend before pushing if a commit used another address. Agents committing to other repos (PawSavvy, adaptive-zoning-ha) keep their own assigned identities from `container/CLAUDE.md`.
