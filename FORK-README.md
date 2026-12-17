@@ -267,7 +267,7 @@ These are the easiest things to lose. If you rebuild the install, recreate them.
 - Skill payload files copied into `src/providers/`, `src/provider-contracts/`, `setup/providers/` and `container/agent-runner/src/{providers,provider-contracts}/`, with `import './codex.js'` / `import './cursor.js'` added to the five barrels.
 - `@openai/codex@0.162.1` in `container/cli-tools.json`. `@cursor/sdk@1.0.28` (exact pin) in `container/agent-runner/package.json` and `bun.lock`.
 - The `codex` CLI is also installed globally on the host (under nvm's Node, currently 0.173.0). It is only used for the ChatGPT sign-in.
-- **Re-sign in:** `pnpm exec tsx setup/index.ts --step provider-auth codex` (or `cursor`), run in a real terminal, not with `!`. Cursor account keys expire after about 90 days.
+- **Re-sign in:** `pnpm exec tsx setup/index.ts --step provider-auth codex` (or `cursor`), run in a real terminal, not with `!`. Cursor account keys expire after 120 days, the lifetime Tia picks when creating them.
 - **Use on a group:** `ncl groups config update --id <id> --provider codex|cursor`, then `ncl groups restart --id <id>`.
 
 ### Other runtime state
