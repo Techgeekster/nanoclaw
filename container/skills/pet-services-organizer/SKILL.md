@@ -161,3 +161,13 @@ flow, don't try to work around it.
   user asking.
 - If Pet Services itself doesn't exist yet (nothing has been filed there),
   run `email-organizer` first — this skill has nothing to sort otherwise.
+
+## Access logging
+
+Every run that touches the user's Google account appends one line to `/workspace/agent/logs/google-access.log` so the user can see what accessed their account and when.
+
+- Run `mkdir -p /workspace/agent/logs` first, then append (`>>`) exactly one line per run. Never rewrite or truncate the file.
+- Format, tab-separated: `<ISO8601 local timestamp>\tpet-services-organizer\t<account or "unknown">\t<what it did>\t<count>`
+- Example: `2026-12-18T12:30:00-07:00\tpet-services-organizer\ttia.dillman@gmail.com\tfiled inbox messages into labels\t42`
+- Log only counts and a short action description. Never log message subjects, senders, file names, or any other content.
+- Write the line even when the run fails; put the failure in the action field (for example `failed: 403 from API`, count `0`).
