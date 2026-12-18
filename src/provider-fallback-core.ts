@@ -260,6 +260,25 @@ export function chainFor(primaryProvider: string, skip: Set<string> = providerFa
   return [...first, ...rest];
 }
 
+/**
+ * Fallback chain for one session. Ruby and Pawsie (`cursorOpusFolders`) keep
+ * orchestrator chats on Cursor premium (Opus) but send task / sub-agent work
+ * straight to Composer to spare premium quota.
+ */
+export function chainForSession(args: {
+  primary: string;
+  skip?: Set<string>;
+  kind: SessionKind;
+  folder?: string;
+  table: ModelTierTable;
+}): Stage[] {
+  const chain = chainFor(args.primary, args.skip ?? providerFallbackSkip());
+  if (args.kind === 'work' && args.folder && args.table.cursorOpusFolders.includes(args.folder)) {
+    return chain.filter((s) => s !== 'cursor:premium');
+  }
+  return chain;
+}
+
 export interface Selection {
   stage: Stage;
   codexCoding: boolean;
@@ -305,8 +324,9 @@ export function selectStage(args: {
   table: ModelTierTable;
   primary: string;
   now: Date;
+  folder?: string;
 }): Selection | null {
-  for (const stage of chainFor(args.primary)) {
+  for (const stage of chainForSession(args)) {
     const serves = stageServes(stage, args.kind, args.plan, args.table);
     if (!serves.ok) continue;
     if (isBlocked(args.state, stage, args.now)) continue;
@@ -322,9 +342,10 @@ export function earliestReopen(args: {
   plan: string | undefined;
   table: ModelTierTable;
   primary: string;
+  folder?: string;
 }): string | null {
   let best: number | null = null;
-  for (const stage of chainFor(args.primary)) {
+  for (const stage of chainForSession(args)) {
     if (!stageServes(stage, args.kind, args.plan, args.table).ok) continue;
     const b = args.state.blocks[stage];
     if (!b) continue;
@@ -380,10 +401,14 @@ export function effectiveChoice(args: {
   const { selection, table } = args;
   const isFallback =
     stageProvider(selection.stage) !== args.primary.toLowerCase() || selection.stage === 'cursor:composer';
-  // Ruby and Pawsie stay on Opus when Cursor's premium models are the fallback.
-  // Other groups keep chat (heavy) / work (standard). Named tiers still use tierModels.
+  // Ruby and Pawsie orchestrator chats stay on Opus on Cursor premium; their
+  // task sessions skip premium (chainForSession) and use workTier on Composer.
   const tier =
-    isFallback && selection.stage === 'cursor:premium' && !!args.folder && table.cursorOpusFolders.includes(args.folder)
+    isFallback &&
+    selection.stage === 'cursor:premium' &&
+    args.kind === 'chat' &&
+    !!args.folder &&
+    table.cursorOpusFolders.includes(args.folder)
       ? 'heavy'
       : sessionTier(args.kind, table);
   const opts = { codexCoding: selection.codexCoding, unavailableModels: unavailableSet(args.state, args.now) };
@@ -468,7 +493,7 @@ export function applyProviderFallbackAtSpawn(
     const plan = readChatgptSnapshot().plan;
     const result = updateFallbackState((state) => {
       pruneState(state, now);
-      const selection = selectStage({ state, kind, plan, table, primary, now }) ?? {
+      const selection = selectStage({ state, kind, plan, table, primary, now, folder: agentGroup.folder }) ?? {
         // Everything is blocked: run on the group's own provider. It will be
         // rejected at once, report the block, and the message gets queued
         // until the earliest reset.

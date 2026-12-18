@@ -39,10 +39,9 @@ export interface ModelTierTable {
   chatTier: Tier;
   workTier: Tier;
   /**
-   * Agent-group folders whose Cursor premium fallback runs the heavy (Opus)
-   * model for the session, including a task that does not name a tier.
-   * Other groups keep chatTier / workTier. A named tier still resolves
-   * through the Cursor column.
+   * Agent-group folders (Ruby, Pawsie): orchestrator chat on Cursor premium
+   * uses heavy (Opus). Task/sub-agent sessions skip premium and use Composer;
+   * see chainForSession in provider-fallback-core.ts.
    */
   cursorOpusFolders: string[];
   claude: TierColumn;

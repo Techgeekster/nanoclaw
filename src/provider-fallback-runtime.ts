@@ -108,7 +108,15 @@ export async function sweepProviderFallback(deps: SweepDeps = defaultDeps): Prom
     const session = await deps.getSession(sessionId);
     if (!session || session.status !== 'active') continue;
     const primary = await deps.primaryOf(rec.agentGroupId);
-    const selection = selectStage({ state, kind: sessionKind(session), plan, table, primary, now });
+    const selection = selectStage({
+      state,
+      kind: sessionKind(session),
+      plan,
+      table,
+      primary,
+      now,
+      folder,
+    });
     if (!selection || selection.stage === rec.stage) continue;
     // A stage that is no longer in the chain (PROVIDER_FALLBACK_SKIP) counts as worse than any.
     const currentIndex = stageIndex(rec.stage, primary);

@@ -253,7 +253,7 @@ export async function handleProviderBlocked(content: Record<string, unknown>, se
   const plan = readChatgptSnapshot().plan;
   const kind = sessionKind(session);
   const state = loadFallbackState();
-  const selection = selectStage({ state, kind, plan, table, primary, now });
+  const selection = selectStage({ state, kind, plan, table, primary, now, folder: group.folder });
   if (selection) {
     await restartSessionForFallback(session, `provider-fallback:${report.stage}`);
     return;
@@ -262,7 +262,8 @@ export async function handleProviderBlocked(content: Record<string, unknown>, se
   // Everything this session may use is blocked: queue the message until the
   // earliest reset (the due-message sweep wakes it then) and say so once.
   const earliest =
-    earliestReopen({ state, kind, plan, table, primary }) ?? new Date(now.getTime() + 15 * 60 * 1000).toISOString();
+    earliestReopen({ state, kind, plan, table, primary, folder: group.folder }) ??
+    new Date(now.getTime() + 15 * 60 * 1000).toISOString();
   const delaySec = Math.max(60, Math.ceil((Date.parse(earliest) - now.getTime()) / 1000));
   await withExistingMailboxSession(session.agent_group_id, session.id, (mb) => {
     for (const id of report.messageIds) mb.retryWithBackoff(id, delaySec);

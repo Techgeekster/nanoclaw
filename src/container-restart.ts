@@ -82,3 +82,66 @@ export async function restartAgentGroupContainers(
   }
   return sessions.length;
 }
+
+/** Restart one session without touching siblings (host operator use). */
+export async function restartSession(
+  sessionId: string,
+  reason: string,
+  wakeMessage?: string,
+): Promise<boolean> {
+  const session = await getSession(sessionId);
+  if (!session || session.status !== 'active') return false;
+
+  if (wakeMessage) {
+    await writeSessionMessage(session.agent_group_id, session.id, {
+      id: `restart-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      kind: 'chat',
+      timestamp: new Date().toISOString(),
+      platformId: session.agent_group_id,
+      channelType: 'agent',
+      threadId: null,
+      content: JSON.stringify({
+        text: wakeMessage,
+        sender: 'system',
+        senderId: 'system',
+      }),
+      onWake: true,
+    });
+  }
+
+  const hasPending =
+    (await withExistingMailboxSession(
+      session.agent_group_id,
+      session.id,
+      (mailbox) => mailbox.countDueMessages() > 0,
+    )) ?? false;
+  const willRespawn = Boolean(wakeMessage || hasPending);
+
+  if (isContainerRunning(session.id)) {
+    if (willRespawn) {
+      await shadowWrite('stop-intent', () =>
+        setStopIntent(session.id, 'respawn_after_stop', new Date().toISOString()),
+      );
+    }
+    killContainer(
+      session.id,
+      reason,
+      willRespawn
+        ? () => {
+            void (async () => {
+              const s = await getSession(session.id);
+              if (s) await requestWake(s, 'container-restart');
+              await shadowWrite('stop-intent-clear', () => setStopIntent(session.id, null, new Date().toISOString()));
+            })();
+          }
+        : undefined,
+    );
+    log.info('Restarting session container', { sessionId, reason });
+    return true;
+  }
+
+  // Stopped session: an explicit restart always wakes it.
+  await requestWake(session, 'container-restart');
+  log.info('Woke stopped session', { sessionId, reason });
+  return true;
+}

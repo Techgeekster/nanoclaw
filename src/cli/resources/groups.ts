@@ -10,7 +10,7 @@ import {
 } from '../../container-config.js';
 import { buildAgentGroupImage, killContainer } from '../../container-runner.js';
 import { requestWake } from '../../request-wake.js';
-import { restartAgentGroupContainers } from '../../container-restart.js';
+import { restartAgentGroupContainers, restartSession } from '../../container-restart.js';
 import { createAgentGroup, getAgentGroupByFolder } from '../../db/agent-groups.js';
 import { getDb, hasTable } from '../../db/connection.js';
 import { getSession } from '../../db/sessions.js';
@@ -352,7 +352,8 @@ registerResource({
     restart: {
       access: 'approval',
       description:
-        'Restart containers for a group. Use --id <group-id> [--rebuild] [--message <text>]. ' +
+        'Restart containers for a group. Use --id <group-id> [--rebuild] [--message <text>] [--session <session-id>]. ' +
+        'Host only: --session restarts one session (running or stopped) without touching other containers in the group. ' +
         'From inside a container, --id is auto-filled and only the calling session is restarted; ' +
         'an explicit --id of another group (global scope only) restarts that group’s running containers. ' +
         '--rebuild rebuilds the container image first (required for package changes). ' +
@@ -362,6 +363,7 @@ registerResource({
       handler: async (args, ctx) => {
         const id = (args.id as string) || (ctx.caller === 'agent' ? ctx.agentGroupId : undefined);
         if (!id) throw new Error('--id is required');
+        if (args.session && ctx.caller !== 'host') throw new Error('--session is host-only');
         if (args.rebuild) {
           // Refuse the WHOLE command in the payload (this command exits 0 even
           // on a nonexistent group id) and restart nothing: the operator asked
@@ -379,6 +381,16 @@ registerResource({
           await buildAgentGroupImage(id);
         }
         const message = args.message as string | undefined;
+        const singleSession = args.session as string | undefined;
+
+        if (singleSession) {
+          const target = await getSession(singleSession);
+          if (!target || target.agent_group_id !== id) {
+            throw new Error(`Session ${singleSession} is not in group ${id}`);
+          }
+          const ok = await restartSession(singleSession, 'restarted via ncl', message);
+          return { restarted: ok ? 1 : 0, rebuilt: !!args.rebuild, session: singleSession };
+        }
 
         // From an agent about its own group: scope to the calling session only.
         // A foreign --id (global scope, after approval) takes the group path
