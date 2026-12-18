@@ -22,6 +22,7 @@ import { log } from './log.js';
 import { loadModelTiers, STAGES, stageLabel, stageProvider, type Stage } from './provider-fallback-config.js';
 import {
   codexResetFromSnapshot,
+  creditsActive,
   earliestReopen,
   isFallbackEnabled,
   loadFallbackState,
@@ -162,6 +163,11 @@ export function switchNotice(
   return reasons.length ? `${head} ${reasons.join(' ')}` : head;
 }
 
+export function creditsEndedNotice(untilIso: string | undefined, timezone: string = TIMEZONE): string {
+  const after = untilIso ? ` Falling back until ${when(untilIso, timezone)}.` : ' Falling back.';
+  return `Claude refused again while you were using usage credits: extra usage may be off or used up.${after}`;
+}
+
 export function allBlockedNotice(earliestIso: string, timezone: string = TIMEZONE): string {
   return `All providers are out of usage until ${when(earliestIso, timezone)}. Your message is queued and will run then.`;
 }
@@ -227,7 +233,14 @@ export async function handleProviderBlocked(content: Record<string, unknown>, se
     return;
   }
   const now = new Date();
+  let creditsEnded = false;
   const record = updateFallbackState((state) => {
+    // Claude refused while Tia said she was using credits: they are not on,
+    // or they ran out. Credits mode ends here and the block applies as usual.
+    if (report.stage === 'claude' && report.kind === 'usage' && creditsActive(state, now)) {
+      delete state.credits;
+      creditsEnded = true;
+    }
     if (report.kind === 'model_unavailable' && report.model && report.stage === 'cursor:premium') {
       state.unavailableModels[report.model] = new Date(now.getTime() + UNAVAILABLE_MODEL_MS).toISOString();
       return null;
@@ -247,6 +260,16 @@ export async function handleProviderBlocked(content: Record<string, unknown>, se
     model: report.model,
     messages: report.messageIds.length,
   });
+  if (creditsEnded) {
+    const text = creditsEndedNotice(record?.until);
+    void sendOwnerDm(text)
+      .then(() => log.info('provider-fallback: credits-ended notice sent', { text }))
+      .catch((err) =>
+        log.warn('provider-fallback: credits-ended notice failed', {
+          err: err instanceof Error ? err.message : String(err),
+        }),
+      );
+  }
 
   const primary = await primaryProviderOf(group.id);
   const table = loadModelTiers();

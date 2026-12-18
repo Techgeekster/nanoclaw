@@ -16,6 +16,8 @@
  *   sessions           the stage/model each fallback-enabled session last
  *                      spawned on (drives the reply tag, notices, switch-back)
  *   notices            dedupe keys for owner/channel notices
+ *   credits            Claude usage credits Tia said she is using, until the
+ *                      window that blocked Claude resets (`ncl claude-credits`)
  */
 import crypto from 'crypto';
 import fs from 'fs';
@@ -72,11 +74,25 @@ export interface SessionRecord {
   movePending?: boolean;
 }
 
+/**
+ * Tia is paying for Claude usage past her plan's limit (extra usage credits).
+ * Set by `ncl claude-credits on`, which clears the Claude block; lasts until
+ * the block it cleared would have ended, i.e. the limit's own reset.
+ */
+export interface CreditsRecord {
+  since: string;
+  /** When the limit that blocked Claude resets; credits mode ends then. */
+  until: string;
+  /** Claude's rateLimitType of the block that was cleared, when known. */
+  window?: string;
+}
+
 export interface FallbackState {
   blocks: Partial<Record<Stage, BlockRecord>>;
   unavailableModels: Record<string, string>;
   sessions: Record<string, SessionRecord>;
   notices: Record<string, string>;
+  credits?: CreditsRecord;
 }
 
 export const STATE_PATH = path.join(DATA_DIR, 'provider-fallback.json');
@@ -113,6 +129,7 @@ export function loadFallbackState(): FallbackState {
       unavailableModels: raw.unavailableModels ?? {},
       sessions: raw.sessions ?? {},
       notices: raw.notices ?? {},
+      ...(raw.credits ? { credits: raw.credits } : {}),
     };
   } catch {
     return emptyState();
@@ -149,6 +166,7 @@ export function pruneState(state: FallbackState, now: Date): void {
   for (const [key, at] of Object.entries(state.notices)) {
     if (Date.parse(at) + NOTICE_TTL_MS < t) delete state.notices[key];
   }
+  if (state.credits && !creditsActive(state, now)) delete state.credits;
 }
 
 // ── Blocks ──
@@ -210,6 +228,59 @@ export function recordBlock(state: FallbackState, stage: Stage, input: BlockInpu
 
 export function clearBlock(state: FallbackState, stage: Stage): void {
   delete state.blocks[stage];
+}
+
+// ── Claude usage credits (`ncl claude-credits`) ──
+
+export function creditsActive(state: FallbackState, now: Date): boolean {
+  return !!state.credits && Date.parse(state.credits.until) > now.getTime();
+}
+
+/** Block reasons that paying for extra usage gets past. Overload and test blocks are not. */
+const CREDIT_REASONS = new Set(['quota', 'rate_limit']);
+
+export type CreditsOnResult =
+  | { status: 'on'; credits: CreditsRecord }
+  | { status: 'already_on'; credits: CreditsRecord }
+  | { status: 'not_blocked' }
+  | { status: 'not_usage'; block: BlockRecord };
+
+/**
+ * Tia says she is using Claude usage credits: clear the Claude usage block so
+ * sessions go back to Claude (the sweep moves idle ones within a minute), and
+ * remember the limit's reset as the end of credits mode. If the credits are
+ * not really on or run out, Claude refuses again and the normal block returns.
+ */
+export function startClaudeCredits(state: FallbackState, now: Date): CreditsOnResult {
+  const block = state.blocks.claude;
+  if (!block || Date.parse(block.until) <= now.getTime()) {
+    if (state.credits && creditsActive(state, now)) return { status: 'already_on', credits: state.credits };
+    return { status: 'not_blocked' };
+  }
+  if (!CREDIT_REASONS.has(block.reason)) return { status: 'not_usage', block };
+  const credits: CreditsRecord = { since: now.toISOString(), until: block.until, window: block.window };
+  state.credits = credits;
+  clearBlock(state, 'claude');
+  return { status: 'on', credits };
+}
+
+/**
+ * Stop using credits before the limit resets: put the Claude block back until
+ * that reset, so sessions move to the fallback again. Null when credits were off.
+ */
+export function stopClaudeCredits(state: FallbackState, now: Date): CreditsRecord | null {
+  const credits = state.credits;
+  delete state.credits;
+  if (!credits || Date.parse(credits.until) <= now.getTime()) return null;
+  state.blocks.claude = {
+    until: credits.until,
+    reason: 'quota',
+    window: credits.window,
+    fromReset: true,
+    strikes: 0,
+    setAt: now.toISOString(),
+  };
+  return credits;
 }
 
 // ── Usage snapshot (written by provider-usage.ts) ──

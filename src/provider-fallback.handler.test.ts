@@ -102,6 +102,22 @@ describe('provider_blocked', () => {
     expect(mocks.retry).not.toHaveBeenCalled();
   });
 
+  it('ends credits mode and DMs Tia when Claude refuses while credits are on', async () => {
+    const until = new Date(Date.now() + 2 * 3600_000).toISOString();
+    updateFallbackState((s) => {
+      s.credits = { since: new Date().toISOString(), until, window: 'five_hour' };
+    });
+    await handleProviderBlocked(
+      { provider: 'claude', kind: 'usage', classification: 'quota', resetsAt: Date.parse(until), messageIds: ['m1'] },
+      session,
+    );
+    const state = loadFallbackState();
+    expect(state.credits).toBeUndefined();
+    expect(state.blocks.claude).toMatchObject({ until, reason: 'quota' });
+    expect(mocks.ownerDm).toHaveBeenCalledWith(expect.stringContaining('usage credits'));
+    expect(mocks.restart).toHaveBeenCalledOnce();
+  });
+
   it('ignores groups without fallback', async () => {
     await handleProviderBlocked({ provider: 'claude', messageIds: ['m1'] }, { ...session, agent_group_id: 'ag-x' });
     expect(loadFallbackState().blocks).toEqual({});
