@@ -27,7 +27,7 @@ Also read the repo's root `AGENTS.md`, or `CLAUDE.md` if there's no `AGENTS.md`.
 
 ## 1. Model routing (before the HLD task starts)
 
-**Cursor fallback (Ruby and Pawsie).** If you are Ruby or Pawsie and your system prompt says you are running on Cursor, use Opus for this HLD, first pass and revisions. Do not ask about Fable. Every other agent uses the routing below.
+**On a fallback provider (Ruby and Pawsie).** If your system prompt says you are running on Cursor or any other fallback, do NOT route this HLD to Opus or Fable. A fallback plan has its own separate model budgets, and Cursor's Opus cap has been exhausted mid-HLD before, which failed the run outright. Use the standard tier, or tell Tia the HLD would be better waiting for Claude and let her pick. Never substitute a different premium model for one she told you to wait for. Every other agent uses the routing below.
 
 The orchestrator scores the feature from the PRD and design. The feature is **complex** if two or more of these are true, plus any extra criteria in the profile's "Complexity" section:
 
