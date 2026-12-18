@@ -19,7 +19,6 @@ import { mcpServerPluginOwner, parseMcpServerConfig, validateMcpServerName } fro
 import { getAgentGroup } from '../../db/agent-groups.js';
 import { getContainerConfig } from '../../db/container-configs.js';
 import { log } from '../../log.js';
-import { providerFallbackGroups } from '../../provider-fallback-config.js'; // fork: no provider pins
 import type { Session } from '../../types.js';
 import { notifyAgent, requestApproval } from '../approvals/index.js';
 
@@ -282,21 +281,6 @@ export async function validateUpdateConfig(content: Record<string, unknown>, ses
     await notifyAgent(session, `update_config failed: invalid provider format "${provider}".`);
     log.warn('update_config: invalid provider rejected', { provider });
     return false;
-  }
-  // fork: no provider pins (Tia, 2026-12-18). A group on the automatic
-  // fallback must never pin its own provider: the fallback only returns a
-  // session to the group's own provider, so a pin made to dodge a usage limit
-  // strands the agent there after the limit resets (Ruby, Dec 17–18).
-  if (provider && providerFallbackGroups().has(agentGroup.folder)) {
-    const current = (await getContainerConfig(agentGroup.id))?.provider || 'claude';
-    if (provider !== current) {
-      await notifyAgent(
-        session,
-        `update_config refused: this agent's provider stays "${current}". When it is out of usage, the provider fallback moves you to the next provider and back again automatically. Don't change provider to save usage; if usage credits need to stop, tell Tia instead.`,
-      );
-      log.warn('update_config: provider pin refused for a fallback group', { folder: agentGroup.folder, provider });
-      return false;
-    }
   }
   return true;
 }
