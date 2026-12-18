@@ -294,6 +294,21 @@ describe('spawn hook', () => {
     });
   });
 
+  it('Ruby keeps her configured effort on a fallback, never the tier effort (fork, 2026-12-18)', () => {
+    writePlan('go');
+    updateFallbackState((s) =>
+      recordBlock(
+        s,
+        'claude',
+        { resetsAtMs: NOW.getTime() + 60 * MIN, reason: 'rate_limit', window: 'five_hour' },
+        NOW,
+      ),
+    );
+    const out = applyProviderFallbackAtSpawn(session(), ruby, config({ effort: 'medium' }), NOW);
+    expect(out).toMatchObject({ provider: 'codex', effort: 'medium' });
+    expect(providerFallbackContainerEnv('sess-1').NANOCLAW_FALLBACK_EFFORT).toBe('medium');
+  });
+
   it('switches a blocked chat session to Codex at the heavy tier, then back to Claude', () => {
     writePlan('go');
     const changes: StageChange[] = [];
@@ -462,6 +477,16 @@ describe('notices', () => {
         'UTC',
       ),
     ).toBe('Ruby is back on **Claude** (`opus`).');
+  });
+
+  it('a model or tier change on the same provider is not a notice (fork, 2026-12-18)', () => {
+    expect(
+      switchNotice(
+        { groupName: 'Ruby', primary: 'claude', from: rec('claude', 'sonnet'), to: rec('claude', 'claude-opus-5') },
+        blocks,
+        'UTC',
+      ),
+    ).toBeNull();
   });
 
   it('first spawn on the primary is not a notice', () => {

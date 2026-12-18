@@ -581,6 +581,9 @@ export function applyProviderFallbackAtSpawn(
         folder: agentGroup.folder,
         now,
       });
+      // Ruby and Pawsie keep their own configured effort (medium) on every
+      // provider; a fallback tier never raises it (Tia, 2026-12-18).
+      if (config.effort && table.cursorOpusFolders.includes(agentGroup.folder)) choice.effort = config.effort;
       const prev = state.sessions[session.id];
       const changed = !prev || prev.stage !== choice.stage || prev.model !== choice.model;
       const switchId = changed && choice.isFallback ? crypto.randomUUID() : (prev?.switchId ?? '');

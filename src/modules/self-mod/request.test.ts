@@ -32,7 +32,12 @@ import { upsertUser } from '../permissions/db/users.js';
 import { upsertUserDm } from '../permissions/db/user-dms.js';
 import { grantRole } from '../permissions/db/user-roles.js';
 import type { Session } from '../../types.js';
-import { requestAddMcpServerHold, requestInstallPackagesHold, validateAddMcpServer } from './request.js';
+import {
+  requestAddMcpServerHold,
+  requestInstallPackagesHold,
+  validateAddMcpServer,
+  validateUpdateConfig,
+} from './request.js';
 
 vi.mock('../../container-runner.js', () => ({
   wakeContainer: vi.fn().mockResolvedValue(undefined),
@@ -515,5 +520,28 @@ describe('add_mcp_server card through the chat-sdk bridge', () => {
     expect(text).toContain('\\u0060');
     expect(text).not.toContain('\u202e');
     expect(text).toContain('\\u202e');
+  });
+});
+
+// fork: no provider pins (Tia, 2026-12-18).
+describe('validateUpdateConfig — fallback groups never pin a provider', () => {
+  afterEach(() => {
+    delete process.env.PROVIDER_FALLBACK_GROUPS;
+  });
+
+  it('refuses a provider change for a group on the fallback, and says why', async () => {
+    process.env.PROVIDER_FALLBACK_GROUPS = 'agent';
+    expect(await validateUpdateConfig({ provider: 'cursor' }, session)).toBe(false);
+    expect(lastNotifyText()).toMatch(/refused.*fallback moves you/s);
+  });
+
+  it('still allows a model change, and naming the current provider', async () => {
+    process.env.PROVIDER_FALLBACK_GROUPS = 'agent';
+    expect(await validateUpdateConfig({ model: 'claude-opus-5' }, session)).toBe(true);
+    expect(await validateUpdateConfig({ model: 'claude-opus-5', provider: 'claude' }, session)).toBe(true);
+  });
+
+  it('leaves groups without the fallback alone', async () => {
+    expect(await validateUpdateConfig({ provider: 'cursor' }, session)).toBe(true);
   });
 });

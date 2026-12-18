@@ -145,6 +145,9 @@ export function switchNotice(
   timezone: string = TIMEZONE,
 ): string | null {
   const { from, to, primary, groupName } = change;
+  // fork (Tia, 2026-12-18): only a provider/stage change is news. A new model
+  // or tier on the same stage (a task naming another model) is not a switch.
+  if (from && from.stage === to.stage) return null;
   const toLabel = stageLabel(to.stage);
   const better = !from || stageIndex(to.stage, primary) < stageIndex(from.stage, primary);
   if (from && better) {
