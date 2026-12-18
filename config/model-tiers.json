@@ -1,10 +1,10 @@
 {
-  "_comment": "Model tier table for provider fallback (docs/plans/provider-fallback.md, approved by Tia 2026-12-03). Read by src/provider-fallback-config.ts at every container spawn; edits take effect on the next spawn. Codex has no 'max' effort: premium uses 'xhigh', its highest. codex.coding is the Plus/Pro coding-model column; it stays null until it is rebuilt from the live codex/models list and approved, and while it is null Codex is used for chat only. cursorOpusFolders (Tia, 2026-12-17, updated ~3:15pm Denver): Ruby (dm-with-tia) and Pawsie (pawsavvy) use Cursor premium Opus for orchestrator chat sessions only; their task/sub-agent sessions skip premium and spawn on Composer (workTier). Other groups keep chatTier/workTier on premium. Task --model tier names resolve via NANOCLAW_MODEL_TIERS on whichever stage the session uses.",
+  "_comment": "Model tier table for provider fallback (docs/plans/provider-fallback.md, approved by Tia 2026-12-03). Read by src/provider-fallback-config.ts at every container spawn; edits take effect on the next spawn. Codex has no 'max' effort: premium uses 'xhigh', its highest. codex.coding is the Plus/Pro coding-model column; it stays null until it is rebuilt from the live codex/models list and approved, and while it is null Codex is used for chat only. cursorOpusFolders (Tia, 2026-12-17, updated ~3:15pm Denver): Ruby (dm-with-tia), Pawsie (pawsavvy) and Unifi Manager (unifi-manager, added 2026-12-18) use Cursor premium Opus for orchestrator chat sessions only; their task/sub-agent sessions skip premium and spawn on Composer (workTier). Other groups keep chatTier/workTier on premium. Task --model tier names resolve via NANOCLAW_MODEL_TIERS on whichever stage the session uses.",
   "tiers": ["light", "standard", "heavy", "premium"],
   "aliases": { "haiku": "light", "sonnet": "standard", "opus": "heavy", "fable": "premium" },
   "chatTier": "heavy",
   "workTier": "standard",
-  "cursorOpusFolders": ["dm-with-tia", "pawsavvy"],
+  "cursorOpusFolders": ["dm-with-tia", "pawsavvy", "unifi-manager"],
   "claude": {
     "light": { "model": "haiku" },
     "standard": { "model": "sonnet" },

@@ -146,7 +146,7 @@ export const DEFAULT_MODEL_TIERS: ModelTierTable = {
   aliases: { haiku: 'light', sonnet: 'standard', opus: 'heavy', fable: 'premium' },
   chatTier: 'heavy',
   workTier: 'standard',
-  cursorOpusFolders: ['dm-with-tia', 'pawsavvy'],
+  cursorOpusFolders: ['dm-with-tia', 'pawsavvy', 'unifi-manager'],
   claude: {
     light: { model: 'haiku' },
     standard: { model: 'sonnet' },

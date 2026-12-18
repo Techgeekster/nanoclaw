@@ -56,7 +56,7 @@ For depth, read `CLAUDE.md` (the project's developer guide), then `docs/architec
 |---|---|
 | Host | Linux (WSL2), checkout at `~/Code/nanoclaw-v2` |
 | Service | systemd user unit `nanoclaw-v2-a69ebab7` (container names start with `ncl-a69ebab7-`) |
-| Channels | **Discord only**, with **three bots**: a main bot plus `ha` and `robert` (`DISCORD_INSTANCES=ha,robert`) |
+| Channels | **Discord only**, with **five bots**: a main bot plus `ha`, `robert`, `pawsie` and `unifi` (`DISCORD_INSTANCES=ha,robert,pawsie,unifi`) |
 | Credential gateway | OneCLI (`NANOCLAW_GATEWAY_PROVIDER=onecli`), running as the `onecli` and `onecli-postgres-1` containers |
 | Agent provider | Claude (`DEFAULT_AGENT_PROVIDER=claude`); default model `claude-sonnet-5` unless a group overrides it |
 | Agent image | Built locally with `./container/build.sh` (`NANOCLAW_HARDENED_IMAGE=false`) |
@@ -75,6 +75,7 @@ For depth, read `CLAUDE.md` (the project's developer guide), then `docs/architec
 | **Home Assistant Manager** | `groups/home-assistant-manager` | Sonnet | `ha` | Looks after the home's Home Assistant install, with nightly update checks and maintenance tasks |
 | **Robert** | `groups/robert` | Sonnet | `robert` | Email organizer for two mailboxes; replies when a message contains "organize", plus daily organize runs |
 | **Pawsie** | `groups/pawsavvy` | Opus | `pawsie` | PawSavvy milestone orchestrator (created 2026-12-16, design doc https://claude.ai/artifact/QLFApRcyq1Ya8C18U5Rwwb): dispatches worker tasks, verifies and merges PRs into `dev`, promotes releases to staging. Its PawSavvy skills (`pr-verify`, `consolidation-audit`, `pawsavvy-workflows`, `worker-pr`, …) and build `templates/` are group-private copies it may edit itself, because Tia wants it to tune skills as it goes. Group `cli_scope` stays `group`. Wired to #paw-savvy-development (answers every message; Ruby is wired there too but answers only when @mentioned). OneCLI agent `Pawsie` (identifier = group id) has the `github-app` connection plus the `Supabase Api Development`, `Anthropic`, `Cursor` and `Cursor models` secrets (Tia, 2026-12-16); falls back to Cursor like Ruby. |
+| **Unifi Manager** | `groups/unifi-manager` | Sonnet | `unifi` | Home network (UniFi) helper, created 2026-12-18. In the provider fallback with Ruby and Pawsie (section 7). Has the rtk mount, hook and env entries (added 2026-12-18). Wired to #home-networking, where it answers every message; Ruby is wired there too but answers only when @mentioned (same pattern as #paw-savvy-development). |
 
 Each agent's personality and standing instructions are in its folder (`CLAUDE.md`, `instructions.prepend.md`, `memory/`). Its container config (model, MCP servers, mounts, packages) is in the central DB; see it with `ncl groups config get --id <group-id>`.
 
@@ -178,13 +179,13 @@ These are the easiest things to lose. If you rebuild the install, recreate them.
 |---|---|---|
 | `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | `400000` | Agents compact their context at 400k tokens instead of 140k, so long PawSavvy sessions keep more detail. Applies to all models; one with a smaller context window compacts at its own limit. The host passes it into every container at spawn. (2026-12-03) |
 | `NANOCLAW_CROSS_SESSION_ECHO` | `off` | By default NanoClaw copies each thread's messages into the agent's other sessions. Off means each thread sees only itself: no cross-thread confusion, fewer tokens. |
-| `DISCORD_INSTANCES` + `DISCORD_*_HA` / `DISCORD_*_ROBERT` | `ha,robert` + secrets | The two extra Discord bots |
+| `DISCORD_INSTANCES` + `DISCORD_*_HA` / `_ROBERT` / `_PAWSIE` / `_UNIFI` | `ha,robert,pawsie,unifi` + secrets | The four extra Discord bots (`unifi` added 2026-12-18 for Unifi Manager) |
 | `NANOCLAW_TESTENV_PORT_BASE` | `56000` | Port range for `ncl test-envs` Supabase stacks |
 | `NANOCLAW_DEFAULT_MODEL` | `claude-sonnet-5` | Model for any group that doesn't set one |
 | `NANOCLAW_ABSOLUTE_CEILING_MS` | `3000000` (50 min) | The host kills a container after this long with no agent activity (default 30 min). Long test runs and e2e waits look idle, and on 2026-12-03 six PawSavvy workers were killed mid-task at 30 min. Tia chose 50. |
 | `USAGE_MONITOR_GROUPS` | `dm-with-tia` | Agent groups whose containers report Claude and ChatGPT usage (see "Usage monitor" below). (2026-12-03) |
 | `USAGE_TOPIC_CHANNELS` | `general,paw-savvy,home-assistant` | Discord channels whose topic shows live usage. The bot wired to each channel needs Manage Channels there. (2026-12-03) |
-| `PROVIDER_FALLBACK_GROUPS` | `dm-with-tia` | Agent groups that switch to Codex, then Cursor, when Claude is out of usage (see "Provider fallback" below). Empty means off. (2026-12-03) |
+| `PROVIDER_FALLBACK_GROUPS` | `dm-with-tia,pawsavvy,unifi-manager` | Agent groups that switch to Codex, then Cursor, when Claude is out of usage (see "Provider fallback" below). Empty means off. (2026-12-03) |
 | `PROVIDER_FALLBACK_SKIP` | `codex` | Providers left out of the fallback chain, so Ruby goes Claude → Cursor. A group's own provider is never skipped. Read live, but only the code from 2026-12-16 on knows it. *Why:* on 2026-12-16 Claude ran out of credits, Ruby moved to Codex (ChatGPT Go), and Codex couldn't handle her work. Remove the line to put Codex back. (2026-12-16) |
 
 ### rtk: compressed command output for agents (2026-12-03)
@@ -236,10 +237,12 @@ These are the easiest things to lose. If you rebuild the install, recreate them.
 
 **Pawsie too (2026-12-16).** `PROVIDER_FALLBACK_GROUPS=dm-with-tia,pawsavvy`: Pawsie falls back exactly like Ruby (Claude → Cursor), and its OneCLI agent has the `Cursor` and `Cursor models` secrets. *Why:* Tia wants the orchestrator to keep working when the Anthropic subscription runs out.
 
+**Unifi Manager too (2026-12-18).** `PROVIDER_FALLBACK_GROUPS=dm-with-tia,pawsavvy,unifi-manager`, and `unifi-manager` is in `cursorOpusFolders` (`config/model-tiers.json` and the built-in default in `src/provider-fallback-config.ts`). Its container config is `model: sonnet`, `effort: medium`, and its OneCLI agent has the `Cursor` and `Cursor models` secrets. On Cursor its chat runs on Opus and its tasks on Composer, like Ruby's and Pawsie's. *Why:* Tia wants it to keep working through Claude outages, the same as Ruby and Pawsie; she chose Sonnet as its everyday Claude model.
+
 **Fixes after the Dec 17–18 night (2026-12-18).** *Why:* at 8:57pm Ruby pinned her own provider to Cursor with `update_config` (to stop Claude usage credits; Tia approved the card). The fallback only returns a session to the group's own provider, so after Claude reset at 11pm she stayed on Cursor until Tia noticed at 2:51am. Separately, Tia kept getting "Ruby switched to **Claude**" every 30–60 minutes while Ruby never left Claude.
 - **Provider changes only at Tia's word:** Ruby's and Pawsie's instructions say to change provider only when Tia explicitly asks, never on their own or to save usage, and to tell her the pin stays until she says to switch back. (A code block on agent provider changes was tried the same day and removed: Tia wants to be able to tell them to switch; her approval card is the gate.)
 - **Notices only for real switches:** `switchNotice` returns nothing when the stage is unchanged, so a task naming another model on the same provider no longer posts a "switched to" message.
-- **Medium effort, always:** on a fallback, Ruby and Pawsie (`cursorOpusFolders`) keep their configured effort (medium) instead of the tier's (Codex heavy = high). Tia: "Opus at medium effort, never high."
+- **Medium effort, always:** on a fallback, Ruby, Pawsie and Unifi Manager (`cursorOpusFolders`) keep their configured effort (medium) instead of the tier's (Codex heavy = high). Tia: "Opus at medium effort, never high."
 
 **Codex skipped (2026-12-16).** `PROVIDER_FALLBACK_SKIP=codex` in `.env` takes Codex out of the chain, so Ruby goes straight from Claude to Cursor. *Why:* the first real Claude outage put Ruby on Codex (Go plan), which couldn't handle her tasks. `chainFor` in `-core.ts` drops skipped providers (never the group's own), and the 60-second switch-back check moves an idle session that is still on a skipped provider onto the best available one. The rest of this section still describes Codex, which applies again if the line is removed.
 
@@ -281,7 +284,7 @@ These are the easiest things to lose. If you rebuild the install, recreate them.
 
 ### Discord token in a secrets file (2026-12-17)
 
-`~/.config/nanoclaw/secrets.env` (`chmod 600`) holds all four Discord bot tokens: `DISCORD_BOT_TOKEN` plus `DISCORD_BOT_TOKEN_HA`, `_ROBERT` and `_PAWSIE`. The service loads it through a systemd drop-in, `~/.config/systemd/user/nanoclaw-v2-a69ebab7.service.d/override.conf`, which sets `Environment=NANOCLAW_SECRETS_FILE=%h/.config/nanoclaw/secrets.env` (switched from `EnvironmentFile=` on 2026-12-17). See the PR #7 entry in section 8. *Why:* to keep the token out of `.env`. The tokens were removed from `.env` on 2026-12-17; the application IDs, public keys and `DISCORD_INSTANCES` stay there. A new bot's token goes in the secrets file.
+`~/.config/nanoclaw/secrets.env` (`chmod 600`) holds all five Discord bot tokens: `DISCORD_BOT_TOKEN` plus `DISCORD_BOT_TOKEN_HA`, `_ROBERT`, `_PAWSIE` and `_UNIFI`. The service loads it through a systemd drop-in, `~/.config/systemd/user/nanoclaw-v2-a69ebab7.service.d/override.conf`, which sets `Environment=NANOCLAW_SECRETS_FILE=%h/.config/nanoclaw/secrets.env` (switched from `EnvironmentFile=` on 2026-12-17). See the PR #7 entry in section 8. *Why:* to keep the token out of `.env`. The tokens were removed from `.env` on 2026-12-17; the application IDs, public keys and `DISCORD_INSTANCES` stay there. A new bot's token goes in the secrets file.
 
 ### Other runtime state
 - **Task models:** each task's model is stored on the task in the central DB.
