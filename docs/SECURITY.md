@@ -176,6 +176,11 @@ A MITM gateway's public CA certificate is the one trust artifact an agent does
 receive, as a `gateway-trust` mount: read-only, and pinned by path to the
 install's `data/gateway-trust/` root so a private key cannot borrow the class.
 
+### Google access log
+
+The Drive and mailbox skills (`drive-backup`, `email-organizer`, `finance-organizer`, `jobs-organizer`, `pet-services-organizer`) are instructed to append one line per run to `/workspace/agent/logs/google-access.log`: time, skill, account, a short action and a count, never message or file content.
+This is an instruction-level record kept by the agent, not an enforced gateway audit log.
+
 ### Keeping the Discord bot token out of `.env`
 
 Keys can come from a secrets file outside the project. Set
