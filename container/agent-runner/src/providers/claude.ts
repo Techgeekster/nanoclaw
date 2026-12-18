@@ -33,6 +33,9 @@ export interface SdkRateLimitInfo {
   utilization?: number;
   errorCode?: string;
   overageDisabledReason?: string;
+  overageStatus?: string;
+  isUsingOverage?: boolean;
+  overageInUse?: boolean;
 }
 
 /**
@@ -56,6 +59,11 @@ export function classifyRateLimitEvent(
   info: SdkRateLimitInfo | undefined,
 ): { message: string; classification: 'rate_limit' | 'quota' } | null {
   if (info?.status !== 'rejected') return null;
+  // fork: provider fallback. The plan window is used up but extra usage
+  // (Claude usage credits) is paying for the request: not a block. Without
+  // this, a turn the credits served was reported as a limit and the session
+  // fell back off Claude (2026-12-17).
+  if (servedByOverage(info)) return null;
   const outOfCredits = info.errorCode === 'credits_required' || info.overageDisabledReason === 'out_of_credits';
   let detail = '';
   if (typeof info.resetsAt === 'number' && Number.isFinite(info.resetsAt)) {
@@ -67,6 +75,18 @@ export function classifyRateLimitEvent(
     message: `${outOfCredits ? 'Out of credits' : 'Rate limit'}${window}${detail}`,
     classification: outOfCredits ? 'quota' : 'rate_limit',
   };
+}
+
+/** True when a rejected plan window is being covered by extra usage (Claude usage credits). */
+function servedByOverage(info: SdkRateLimitInfo): boolean {
+  if (info.errorCode === 'credits_required' || info.overageDisabledReason === 'out_of_credits') return false;
+  if (info.overageStatus === 'rejected') return false;
+  return (
+    info.isUsingOverage === true ||
+    info.overageInUse === true ||
+    info.overageStatus === 'allowed' ||
+    info.overageStatus === 'allowed_warning'
+  );
 }
 
 export { SDK_DISALLOWED_TOOLS, TOOL_ALLOWLIST } from './claude-config.js';
@@ -188,7 +208,8 @@ export const preToolUseHook: HookCallback = async (input) => {
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         permissionDecision: 'deny',
-        permissionDecisionReason: 'Fable is not used for sub-agents without the user\'s approval. Ask the user whether this sub-agent may use Fable (mention "Fable" in the question); if they say yes, re-issue the call. Otherwise use "haiku", "sonnet" or "opus".',
+        permissionDecisionReason:
+          'Fable is not used for sub-agents without the user\'s approval. Ask the user whether this sub-agent may use Fable (mention "Fable" in the question); if they say yes, re-issue the call. Otherwise use "haiku", "sonnet" or "opus".',
       },
     };
   }

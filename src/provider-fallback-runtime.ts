@@ -65,6 +65,8 @@ export interface SweepDeps {
   /** True when the session has nothing claimed and nothing due — never stop a container mid-turn. */
   isIdle: (session: Session) => Promise<boolean>;
   stop: (sessionId: string, reason: string) => void;
+  /** Kill and respawn at once; the interrupted message replays on the new provider. */
+  restart: (session: Session, reason: string) => Promise<void>;
   getSession: (id: string) => Promise<Session | undefined>;
   folderOf: (agentGroupId: string) => Promise<string | undefined>;
   primaryOf: (agentGroupId: string) => Promise<string>;
@@ -80,6 +82,7 @@ const defaultDeps: SweepDeps = {
       (mb) => mb.getProcessingClaims().length === 0 && mb.countDueMessages() === 0,
     )) ?? false,
   stop: (id, reason) => killContainer(id, reason),
+  restart: (session, reason) => restartSessionForFallback(session, reason),
   getSession: (id) => getSession(id),
   folderOf: async (id) => (await getAgentGroup(id))?.folder,
   primaryOf: (id) => primaryProviderOf(id),
@@ -94,7 +97,21 @@ const defaultDeps: SweepDeps = {
  * "back on Claude" / "switched to" notice. A session whose container is not
  * running needs nothing: its next spawn re-selects anyway.
  */
-export async function sweepProviderFallback(deps: SweepDeps = defaultDeps): Promise<number> {
+export interface SweepOptions {
+  /**
+   * Move chat sessions now, even mid-reply: the container is killed and
+   * respawned, and the interrupted message replays on the better provider.
+   * Task and sub-agent sessions still wait until idle, so a worker's turn is
+   * never thrown away. Used only when Tia turns Claude credits on
+   * (`ncl claude-credits on`); the regular sweep never interrupts a turn.
+   */
+  interruptChats?: boolean;
+}
+
+export async function sweepProviderFallback(
+  deps: SweepDeps = defaultDeps,
+  options: SweepOptions = {},
+): Promise<number> {
   const now = deps.now();
   const state = loadFallbackState();
   const table = loadModelTiers();
@@ -122,20 +139,37 @@ export async function sweepProviderFallback(deps: SweepDeps = defaultDeps): Prom
     const currentIndex = stageIndex(rec.stage, primary);
     const better = currentIndex < 0 || stageIndex(selection.stage, primary) < currentIndex;
     if (!better && !isBlocked(state, rec.stage, now)) continue;
+    const reason = better ? 'provider-fallback-return' : 'provider-fallback-move';
+    if (options.interruptChats && sessionKind(session) === 'chat') {
+      markMovePending(sessionId); // before the restart, so a sweep during the respawn skips it
+      await deps.restart(session, reason);
+      stopped++;
+      log.info('provider-fallback: chat session restarted now, even mid-reply', {
+        sessionId,
+        from: rec.stage,
+        to: selection.stage,
+      });
+      continue;
+    }
     if (!(await deps.isIdle(session))) continue;
-    deps.stop(sessionId, better ? 'provider-fallback-return' : 'provider-fallback-move');
+    deps.stop(sessionId, reason);
     stopped++;
     log.info('provider-fallback: idle session stopped — it moves provider at its next message', {
       sessionId,
       from: rec.stage,
       to: selection.stage,
     });
-    updateFallbackState((s) => {
-      const r = s.sessions[sessionId];
-      if (r) r.movePending = true;
-    });
+    markMovePending(sessionId);
   }
   return stopped;
+}
+
+/** The next spawn rewrites the record, which clears this. */
+function markMovePending(sessionId: string): void {
+  updateFallbackState((s) => {
+    const r = s.sessions[sessionId];
+    if (r) r.movePending = true;
+  });
 }
 
 let timer: NodeJS.Timeout | null = null;

@@ -532,10 +532,15 @@ describe('provider_blocked report', () => {
 });
 
 describe('switch-back sweep', () => {
-  function deps(over: Partial<SweepDeps> = {}): SweepDeps & { stopped: string[] } {
+  function deps(over: Partial<SweepDeps> = {}): SweepDeps & { stopped: string[]; restarted: string[] } {
     const stopped: string[] = [];
+    const restarted: string[] = [];
     return {
       stopped,
+      restarted,
+      restart: async (s) => {
+        restarted.push(s.id);
+      },
       now: () => new Date(NOW.getTime() + 61 * MIN),
       isRunning: () => true,
       isIdle: async () => true,
@@ -566,6 +571,21 @@ describe('switch-back sweep', () => {
   it('never interrupts a turn', async () => {
     const d = deps({ isIdle: async () => false });
     expect(await sweepProviderFallback(d)).toBe(0);
+  });
+
+  it('with interruptChats, restarts a busy chat session at once, and only once', async () => {
+    const d = deps({ isIdle: async () => false });
+    expect(await sweepProviderFallback(d, { interruptChats: true })).toBe(1);
+    expect(d.restarted).toEqual(['sess-1']);
+    expect(d.stopped).toEqual([]);
+    expect(loadFallbackState().sessions['sess-1'].movePending).toBe(true);
+    expect(await sweepProviderFallback(d, { interruptChats: true })).toBe(0);
+  });
+
+  it('with interruptChats, a busy task session still waits until idle', async () => {
+    const d = deps({ isIdle: async () => false, getSession: async (id) => session({ id, messaging_group_id: null }) });
+    expect(await sweepProviderFallback(d, { interruptChats: true })).toBe(0);
+    expect(d.restarted).toEqual([]);
   });
 
   it('does nothing while Claude is still blocked', async () => {

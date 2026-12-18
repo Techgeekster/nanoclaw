@@ -45,4 +45,30 @@ describe('classifyRateLimitEvent', () => {
     expect(byOverage!.classification).toBe('quota');
     expect(byOverage!.message).toContain('Out of credits');
   });
+
+  // fork: provider fallback (2026-12-17). A turn Claude usage credits paid for
+  // was reported as a limit, and the session fell back off Claude.
+  it('ignores a rejected plan window that extra usage (credits) is covering', () => {
+    for (const extra of [
+      { isUsingOverage: true },
+      { overageInUse: true },
+      { overageStatus: 'allowed' },
+      { overageStatus: 'allowed_warning' },
+    ]) {
+      expect(classifyRateLimitEvent({ status: 'rejected', rateLimitType: 'five_hour', ...extra })).toBeNull();
+    }
+  });
+
+  it('still blocks when extra usage is rejected or out of credits', () => {
+    expect(
+      classifyRateLimitEvent({ status: 'rejected', rateLimitType: 'five_hour', overageStatus: 'rejected' })!
+        .classification,
+    ).toBe('rate_limit');
+    const out = classifyRateLimitEvent({
+      status: 'rejected',
+      isUsingOverage: true,
+      overageDisabledReason: 'out_of_credits',
+    });
+    expect(out!.classification).toBe('quota');
+  });
 });

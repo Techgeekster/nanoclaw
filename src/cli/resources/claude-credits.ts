@@ -3,8 +3,9 @@
  * usage past her plan's limit (fork; FORK-README "Provider fallback").
  *
  * `on` clears the Claude usage block so Ruby and Pawsie go back to Claude
- * (the 60-second sweep moves idle sessions), until the limit that blocked
- * Claude resets. `off` puts the block back until then. If the credits are not
+ * until the limit that blocked Claude resets. Chat sessions move at once,
+ * even mid-reply; task and worker sessions move when idle (the 60-second
+ * sweep). `off` puts the block back until then. If the credits are not
  * really on or run out, Claude refuses again, the block returns and Tia gets
  * a DM (provider-fallback.ts). Not in GROUP_SCOPE_RESOURCES: only a global
  * agent (Ruby) or the host can run it. Open, not approval-held: it spends
@@ -19,6 +20,8 @@ import {
   updateFallbackState,
   type CreditsRecord,
 } from '../../provider-fallback-core.js';
+import { sweepProviderFallback } from '../../provider-fallback-runtime.js';
+import { log } from '../../log.js';
 import { formatLocalTime } from '../../timezone.js';
 import { registerResource } from '../crud.js';
 
@@ -50,12 +53,21 @@ registerResource({
       args: [],
       handler: async () => {
         const result = updateFallbackState((state) => startClaudeCredits(state, new Date()));
+        if (result.status === 'on' || result.status === 'already_on') {
+          // Tia asked for Claude now: chats move at once, even mid-reply;
+          // tasks and workers still wait until idle.
+          void sweepProviderFallback(undefined, { interruptChats: true }).catch((err) =>
+            log.warn('claude-credits: immediate switch failed; the regular sweep moves sessions when idle', {
+              err: err instanceof Error ? err.message : String(err),
+            }),
+          );
+        }
         switch (result.status) {
           case 'on':
             return {
               status: 'on',
               until: result.credits.until,
-              message: `Using Claude usage credits until ${at(result.credits.until)}. Agents move back to Claude within a minute, once they are idle.`,
+              message: `Using Claude usage credits until ${at(result.credits.until)}. Chats move back to Claude now, even mid-reply (that reply starts over); tasks and workers move once they finish their current turn.`,
             };
           case 'already_on':
             return {
