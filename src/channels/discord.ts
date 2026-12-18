@@ -7,7 +7,7 @@ import { parseMarkdown, walkAst } from 'chat';
 
 import * as askQuestion from './ask-question.js';
 
-import { readEnvFile, readEnvOrProcess } from '../env.js';
+import { readEnvFile } from '../env.js';
 import type { ChannelDefaults } from './adapter.js';
 import { createChatSdkBridge, type ReplyContext } from './chat-sdk-bridge.js';
 import { registerChannelAdapter } from './channel-registry.js';
@@ -154,7 +154,7 @@ export function clearButtonsOnCardEdits(adapter: ReturnType<typeof createDiscord
 
 registerChannelAdapter('discord', {
   factory: () => {
-    const env = readEnvOrProcess(['DISCORD_BOT_TOKEN', 'DISCORD_PUBLIC_KEY', 'DISCORD_APPLICATION_ID']);
+    const env = readEnvFile(['DISCORD_BOT_TOKEN', 'DISCORD_PUBLIC_KEY', 'DISCORD_APPLICATION_ID']);
     if (!env.DISCORD_BOT_TOKEN) return null;
     const discordAdapter = createDiscordAdapter({
       botToken: env.DISCORD_BOT_TOKEN,

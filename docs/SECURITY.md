@@ -178,21 +178,25 @@ install's `data/gateway-trust/` root so a private key cannot borrow the class.
 
 ### Keeping the Discord bot token out of `.env`
 
-The Discord token can come from the process environment instead of the
-project's `.env`. The environment variable wins over `.env`. With systemd:
+Keys can come from a secrets file outside the project. Set
+`NANOCLAW_SECRETS_FILE` to its path; keys in that file override `.env` for
+everything read through `readEnvFile`, including the main bot's token in the
+registry-owned `src/channels/discord.ts`. With systemd:
 
 1. Create `~/.config/nanoclaw/secrets.env` (`chmod 600`) containing
    `DISCORD_BOT_TOKEN=...`.
 2. Run `systemctl --user edit nanoclaw-v2-<slug>` and add:
    ```
    [Service]
-   EnvironmentFile=%h/.config/nanoclaw/secrets.env
+   Environment=NANOCLAW_SECRETS_FILE=%h/.config/nanoclaw/secrets.env
    ```
 3. Delete `DISCORD_BOT_TOKEN` from `.env`, then
    `systemctl --user restart nanoclaw-v2-<slug>`.
 
-Alternatively, set `NANOCLAW_SECRETS_FILE=/path/to/secrets.env`; keys in that
-file override `.env` for everything read through `readEnvFile`.
+Use `NANOCLAW_SECRETS_FILE`, not `EnvironmentFile=`. A plain process variable
+reaches only code that calls `readEnvOrProcess` (the extra bots in
+`discord-instances.ts`), and `/update-nanoclaw` replaces `discord.ts` from
+upstream, so the main bot can't depend on it.
 
 ### 5. Egress Lockdown (Forced Proxy)
 

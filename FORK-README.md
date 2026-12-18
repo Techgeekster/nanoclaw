@@ -272,6 +272,10 @@ These are the easiest things to lose. If you rebuild the install, recreate them.
 - **Re-sign in:** `pnpm exec tsx setup/index.ts --step provider-auth codex` (or `cursor`), run in a real terminal, not with `!`. Cursor account keys expire after 120 days, the lifetime Tia picks when creating them.
 - **Use on a group:** `ncl groups config update --id <id> --provider codex|cursor`, then `ncl groups restart --id <id>`.
 
+### Discord token in a secrets file (2026-12-17)
+
+`~/.config/nanoclaw/secrets.env` (`chmod 600`) holds `DISCORD_BOT_TOKEN`. The service loads it through a systemd drop-in, `~/.config/systemd/user/nanoclaw-v2-a69ebab7.service.d/override.conf`, which should set `Environment=NANOCLAW_SECRETS_FILE=%h/.config/nanoclaw/secrets.env`. See the PR #7 entry in section 8. *Why:* to keep the token out of `.env`. As of 2026-12-17 the drop-in still uses `EnvironmentFile=` (which the main bot ignores) and `DISCORD_BOT_TOKEN` is **still in `.env`**, so the main bot reads `.env`. Switch the drop-in before deleting the token from `.env`.
+
 ### Other runtime state
 - **Task models:** each task's model is stored on the task in the central DB.
 - **Container configs** (model, MCP servers, mounts, packages per agent) are in the central DB.
@@ -293,6 +297,7 @@ Each entry gives the commit(s) and the reason. Run `git log upstream/main..main`
 - **Image attachments fixed** (`bd35500d`). *Why:* images sent in Discord never reached the agent, and nothing reported an error. The adapter patch that went with it (`3356567e`) was replaced in the 2026-12-04 update by upstream's backport of the same fix.
 - **👀 reaction on every message an agent picks up** (`65148768`). *Why:* the sender can see a message was received even while the agent is busy.
 - **Clearer new-channel approval card** (`src/modules/permissions/channel-approval.ts` + `index.ts`). Buttons read "Connect to an existing agent" / "Create a new agent", and sending the agent-selection card and an orphaned name reply are logged (merged into upstream's rewrite of this code on 2026-12-04). *Why:* on 2026-12-03 "Connect new agent" was clicked expecting it to connect HA Manager; it silently waited for a new agent's name and the channel stayed unwired with nothing in the logs.
+- **Discord token can live outside `.env`** (`0eb53228`, PR #7; follow-up 2026-12-17). `readEnvFile` in `src/env.ts` also reads the file named by `NANOCLAW_SECRETS_FILE`, whose keys win over `.env`; `readEnvOrProcess` additionally lets a process variable win and is used only by the fork-owned `discord-instances.ts`. How-to in `docs/SECURITY.md`. *Why:* to keep the bot token out of the project's `.env`. PR #7 also edited the registry-owned `src/channels/discord.ts`; that edit was reverted (the file is byte-identical to `channels` again) because `/update-nanoclaw` overwrites it. The main bot gets the secrets file through upstream's own `readEnvFile` call instead. `src/channels/discord-secrets-guard.test.ts` fails update validation if upstream's `discord.ts` ever stops reading `DISCORD_BOT_TOKEN` through `readEnvFile`.
 - **`mention-sticky` follows only threads the bot was tagged in.** Upstream v2026.11.0 ships this fix (`wakeEvidence`), so the fork's version (`4477ee05`) was dropped on 2026-12-04. The fork's regression test `src/router-sticky-accumulate.test.ts` is kept and passes against upstream's code. *Why it mattered:* on 2026-12-03 Ruby jumped into every HA Manager thread in #zoning-workflow.
 
 ### Scheduled tasks
@@ -375,10 +380,11 @@ Always use **`/update-nanoclaw`** in Claude Code. It's built for customized fork
    ncl groups config get --id <group-id>                       # rtk mount present
    jq '.env.PATH, .hooks.PreToolUse' data/v2-sessions/<group-id>/.claude-shared/settings.json
    ```
-4. **The Cursor provider still has the fork's follow-up interrupt** (`FOLLOW_UP_INTERRUPT_NOTE` in `container/agent-runner/src/providers/cursor.ts`; section 8, Reliability). A skill refresh can replace that file.
-5. **Upstream may now ship something this fork added** (per-task models, idle limits, Discord fixes, …). If so, prefer upstream's version, drop ours, and update section 8.
-6. **Re-stamp the upgrade marker** if you committed anything (see section 11).
-7. **Update this file:** the "Last reviewed" line, and anything that changed.
+4. **The main Discord bot's token still comes from the secrets file** if it has been removed from `.env` (section 8, Discord). `discord-secrets-guard.test.ts` should already have blocked an update that broke this.
+5. **The Cursor provider still has the fork's follow-up interrupt** (`FOLLOW_UP_INTERRUPT_NOTE` in `container/agent-runner/src/providers/cursor.ts`; section 8, Reliability). A skill refresh can replace that file.
+6. **Upstream may now ship something this fork added** (per-task models, idle limits, Discord fixes, …). If so, prefer upstream's version, drop ours, and update section 8.
+7. **Re-stamp the upgrade marker** if you committed anything (see section 11).
+8. **Update this file:** the "Last reviewed" line, and anything that changed.
 
 **Known snags (2026-12-04 update):**
 - If validation fails refreshing Discord from a stale `channels` branch, run the update with `NANOCLAW_REGISTRY_REMOTE=upstream`. The fork's `channels` branch was 350 commits behind until it was synced on 2026-12-04; sync it again on GitHub if it falls behind.
