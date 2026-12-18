@@ -84,11 +84,7 @@ export async function restartAgentGroupContainers(
 }
 
 /** Restart one session without touching siblings (host operator use). */
-export async function restartSession(
-  sessionId: string,
-  reason: string,
-  wakeMessage?: string,
-): Promise<boolean> {
+export async function restartSession(sessionId: string, reason: string, wakeMessage?: string): Promise<boolean> {
   const session = await getSession(sessionId);
   if (!session || session.status !== 'active') return false;
 
@@ -119,9 +115,7 @@ export async function restartSession(
 
   if (isContainerRunning(session.id)) {
     if (willRespawn) {
-      await shadowWrite('stop-intent', () =>
-        setStopIntent(session.id, 'respawn_after_stop', new Date().toISOString()),
-      );
+      await shadowWrite('stop-intent', () => setStopIntent(session.id, 'respawn_after_stop', new Date().toISOString()));
     }
     killContainer(
       session.id,
