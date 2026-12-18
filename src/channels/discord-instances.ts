@@ -25,7 +25,7 @@
  */
 import { createDiscordAdapter } from '@chat-adapter/discord';
 
-import { readEnvFile } from '../env.js';
+import { readEnvFile, readEnvOrProcess } from '../env.js';
 import type { ChannelAdapter, ChannelDefaults } from './adapter.js';
 import { createChatSdkBridge, type ReplyContext } from './chat-sdk-bridge.js';
 import { registerChannelAdapter } from './channel-registry.js';
@@ -99,7 +99,7 @@ export function discordInstanceBridgeFactory(name: string): ChannelAdapter | nul
     publicKey: `DISCORD_PUBLIC_KEY${suffix}`,
     applicationId: `DISCORD_APPLICATION_ID${suffix}`,
   };
-  const env = readEnvFile([keys.botToken, keys.publicKey, keys.applicationId]);
+  const env = readEnvOrProcess([keys.botToken, keys.publicKey, keys.applicationId]);
   const botToken = env[keys.botToken];
   if (!botToken) return null;
   const discordAdapter = createDiscordAdapter({

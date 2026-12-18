@@ -12,12 +12,32 @@ import { log } from './log.js';
  * reading a .env that is not the running process's own.
  */
 export function readEnvFile(keys: string[], projectRoot?: string): Record<string, string> {
-  const envFile = path.join(projectRoot ?? process.cwd(), '.env');
+  const result = parseEnvFile(path.join(projectRoot ?? process.cwd(), '.env'), keys);
+  // Optional second file kept outside the project (e.g. ~/.config/nanoclaw/secrets.env).
+  // Its values win over .env.
+  const secretsFile = process.env.NANOCLAW_SECRETS_FILE;
+  return secretsFile ? { ...result, ...parseEnvFile(secretsFile, keys) } : result;
+}
+
+/**
+ * Like `readEnvFile`, but a real process environment variable (for example
+ * one set by a systemd `EnvironmentFile=`) wins over the files.
+ */
+export function readEnvOrProcess(keys: string[], projectRoot?: string): Record<string, string> {
+  const result = readEnvFile(keys, projectRoot);
+  for (const key of keys) {
+    const fromProcess = process.env[key];
+    if (fromProcess) result[key] = fromProcess;
+  }
+  return result;
+}
+
+function parseEnvFile(envFile: string, keys: string[]): Record<string, string> {
   let content: string;
   try {
     content = fs.readFileSync(envFile, 'utf-8');
   } catch (err) {
-    log.debug('.env file not found, using defaults', { err });
+    log.debug('env file not found, using defaults', { err, envFile });
     return {};
   }
 

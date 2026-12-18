@@ -176,6 +176,24 @@ A MITM gateway's public CA certificate is the one trust artifact an agent does
 receive, as a `gateway-trust` mount: read-only, and pinned by path to the
 install's `data/gateway-trust/` root so a private key cannot borrow the class.
 
+### Keeping the Discord bot token out of `.env`
+
+The Discord token can come from the process environment instead of the
+project's `.env`. The environment variable wins over `.env`. With systemd:
+
+1. Create `~/.config/nanoclaw/secrets.env` (`chmod 600`) containing
+   `DISCORD_BOT_TOKEN=...`.
+2. Run `systemctl --user edit nanoclaw-v2-<slug>` and add:
+   ```
+   [Service]
+   EnvironmentFile=%h/.config/nanoclaw/secrets.env
+   ```
+3. Delete `DISCORD_BOT_TOKEN` from `.env`, then
+   `systemctl --user restart nanoclaw-v2-<slug>`.
+
+Alternatively, set `NANOCLAW_SECRETS_FILE=/path/to/secrets.env`; keys in that
+file override `.env` for everything read through `readEnvFile`.
+
 ### 5. Egress Lockdown (Forced Proxy)
 
 The `HTTPS_PROXY` env var only redirects *proxy-aware* clients — a tool that
