@@ -274,7 +274,7 @@ These are the easiest things to lose. If you rebuild the install, recreate them.
 
 ### Discord token in a secrets file (2026-12-17)
 
-`~/.config/nanoclaw/secrets.env` (`chmod 600`) holds `DISCORD_BOT_TOKEN`. The service loads it through a systemd drop-in, `~/.config/systemd/user/nanoclaw-v2-a69ebab7.service.d/override.conf`, which should set `Environment=NANOCLAW_SECRETS_FILE=%h/.config/nanoclaw/secrets.env`. See the PR #7 entry in section 8. *Why:* to keep the token out of `.env`. As of 2026-12-17 the drop-in still uses `EnvironmentFile=` (which the main bot ignores) and `DISCORD_BOT_TOKEN` is **still in `.env`**, so the main bot reads `.env`. Switch the drop-in before deleting the token from `.env`.
+`~/.config/nanoclaw/secrets.env` (`chmod 600`) holds all four Discord bot tokens: `DISCORD_BOT_TOKEN` plus `DISCORD_BOT_TOKEN_HA`, `_ROBERT` and `_PAWSIE`. The service loads it through a systemd drop-in, `~/.config/systemd/user/nanoclaw-v2-a69ebab7.service.d/override.conf`, which sets `Environment=NANOCLAW_SECRETS_FILE=%h/.config/nanoclaw/secrets.env` (switched from `EnvironmentFile=` on 2026-12-17). See the PR #7 entry in section 8. *Why:* to keep the token out of `.env`. The tokens were removed from `.env` on 2026-12-17; the application IDs, public keys and `DISCORD_INSTANCES` stay there. A new bot's token goes in the secrets file.
 
 ### Other runtime state
 - **Task models:** each task's model is stored on the task in the central DB.
@@ -359,6 +359,7 @@ Each entry gives the commit(s) and the reason. Run `git log upstream/main..main`
 
 ### Docs and instruction files
 - `CLAUDE.md` (top): the **permission rule**, the **keep-this-file-current rule**, and the **commit email rule** (section 10).
+- `CLAUDE.md` Discord bot tokens (2026-12-17; `AGENTS.md` is a symlink to it): every bot token goes in `~/.config/nanoclaw/secrets.env`, never `.env`, including a new bot's. *Why:* the tokens were moved out of `.env` on 2026-12-17 (section 7), and an agent adding a bot would otherwise put its token back in `.env`.
 - `CONTEXT_MANAGEMENT.md`: the persistent-Ruby plus short-lived-tasks design.
 - `container/CLAUDE.md` (2026-12-16): one paragraph after the shared permission rule lets a group's own standing instructions grant a narrow, written standing permission Tia approved. Added for Pawsie, whose instructions let it merge verified PRs into PawSavvy `dev` (Tia approved this in the orchestrator design doc and again on 2026-12-16). Check it survives every NanoClaw update.
 - `container/CLAUDE.md` PawSavvy pull requests (2026-12-17): any agent other than Pawsie and its workers opens PawSavvy PRs as drafts against `dev` and stops; Pawsie owns every PawSavvy PR. Pawsie's recurring `pr-adopt` task (every 20 minutes, cron `*/20 * * * *`) is gated by `groups/pawsavvy/scripts/pr-adopt-check.sh`. That script lists open PRs against `dev` that aren't in `groups/pawsavvy/pr-adopted.txt` and weren't committed as Pawsie, and wakes the agent only when there are some. The procedure is in Pawsie's `instructions.prepend.md` under "Adopting PRs". *Why:* Tia wants one owner for every PawSavvy PR, and drafts keep CI from running before local checks pass (Actions budget).

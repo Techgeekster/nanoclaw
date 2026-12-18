@@ -11,6 +11,10 @@ This is Tia's customized fork. [FORK-README.md](FORK-README.md) lists every fork
 
 Show Tia the FORK-README diff along with the rest of the change; committing it follows the permission rule above.
 
+# 🔑 DISCORD BOT TOKENS GO IN THE SECRETS FILE, NOT `.env`
+
+Every Discord bot token lives in `~/.config/nanoclaw/secrets.env` (`chmod 600`), which the service loads through `NANOCLAW_SECRETS_FILE`. When adding a new bot (a new `DISCORD_INSTANCES` name), put `DISCORD_BOT_TOKEN_<NAME>=...` in that file and only the non-secret `DISCORD_APPLICATION_ID_<NAME>`, `DISCORD_PUBLIC_KEY_<NAME>` and the `DISCORD_INSTANCES` entry in `.env`. Never write a bot token to `.env`, and never print one. Details: FORK-README section 7 and `docs/SECURITY.md`.
+
 ---
 
 # ⚠️ STOP — READ THIS FIRST IF YOU ARE CLAUDE ⚠️
