@@ -44,6 +44,7 @@ import {
 import { stripHarnessTagArtifacts } from './harness-tag-strip.js';
 import { isUploadTraceCommand, uploadTrace } from './upload-trace.js';
 import { isClearReviewCommand, toClearReviewMessage, writeThreadExport } from './clear-review.js';
+import { compactRequested, consumeCompactRequest } from './self-compact.js'; // fork: self-compact
 import type { AgentProvider, AgentQuery, ProviderEvent, ProviderExchange } from './providers/types.js';
 import type { ProviderRuntimeContract } from './provider-contracts/registry.js';
 
@@ -137,8 +138,58 @@ export async function runPollLoop(config: PollLoopConfig): Promise<void> {
   let pollCount = 0;
   let isFirstPoll = true;
   let historyBackfillDone = false;
+  let lastRouting: RoutingContext | undefined; // fork: self-compact
   while (true) {
     if (config.signal?.aborted) return;
+
+    // fork: self-compact — the agent asked (compact_context) to compact at a
+    // natural pause; processQuery ended the idle stream so it runs here, as a
+    // fresh query, the same way a user's /compact does. Providers without
+    // native slash commands just drop the request.
+    if (lastRouting && compactRequested()) {
+      const compactPrompt = consumeCompactRequest();
+      if (compactPrompt && !nativeSlashCommands) log('Self-compact request dropped: provider has no /compact');
+      else if (compactPrompt) {
+        log(`Self-compact: running ${compactPrompt}`);
+        const compactQuery = config.provider.query({
+          prompt: compactPrompt,
+          continuation,
+          cwd: config.cwd,
+          systemContext: config.systemContext,
+        });
+        const abortCompact = () => compactQuery.abort();
+        config.signal?.addEventListener('abort', abortCompact, { once: true });
+        publishReplyRoute(lastRouting);
+        try {
+          const result = await processQuery(
+            compactQuery,
+            lastRouting,
+            [],
+            config.providerName,
+            config.provider.onExchangeComplete?.bind(config.provider),
+            compactPrompt,
+            continuation,
+            midTurnCompleteDelivery,
+            config.signal,
+          );
+          if (result.continuation && result.continuation !== continuation) {
+            continuation = result.continuation;
+            setContinuation(config.providerName, continuation);
+          }
+        } catch (err) {
+          if (isProviderBlockedError(err)) {
+            await parkForProviderSwitch(config.signal);
+            return;
+          }
+          log(`Self-compact failed: ${err instanceof Error ? err.message : String(err)}`);
+        } finally {
+          clearCurrentReplyRoute();
+          config.signal?.removeEventListener('abort', abortCompact);
+        }
+        continue;
+      }
+    }
+
     // Skip system messages — they're responses for MCP tools (e.g., ask_user_question)
     const messages = getPendingMessages(isFirstPoll).filter((m) => m.kind !== 'system');
     isFirstPoll = false;
@@ -171,6 +222,7 @@ export async function runPollLoop(config: PollLoopConfig): Promise<void> {
     markProcessing(ids);
 
     const routing = extractRouting(messages);
+    lastRouting = routing; // fork: self-compact
 
     // Command handling: the host router gates filtered and unauthorized
     // admin commands before they reach the container. The only command
@@ -534,6 +586,16 @@ export async function processQuery(
 
     void (async () => {
       try {
+        // fork: self-compact — once the agent is idle (turn done, nothing
+        // queued, not compacting), end the stream so the outer loop can run
+        // the /compact it asked for. Abort is safe: no turn is in flight.
+        if (!answering && queuedTurns.length === 0 && !compacting && compactRequested()) {
+          log('Self-compact requested and idle — ending stream so the outer loop can compact');
+          endedForCommand = true;
+          query.abort();
+          return;
+        }
+
         const pending = getPendingMessages();
 
         // Slash commands need a fresh query: /clear resets the SDK's
