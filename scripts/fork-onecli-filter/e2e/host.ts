@@ -34,9 +34,12 @@ const policy = parsePermissions({
       rules: [
         { host: 'allowed.e2e.example.com', methods: ['*'], level: 'allow' },
         { host: 'relay.home.lan', methods: ['*'], level: 'allow' },
+        { host: 'supabase.e2e.example.com', methods: ['*'], level: 'allow' },
       ],
     },
     'ag-e2e-b': { unlisted: 'never', rules: [] },
+    // D's browser identity is refused (its companion holds a credential).
+    'ag-e2e-d': { unlisted: 'never', rules: [{ host: 'supabase.e2e.example.com', methods: ['*'], level: 'allow' }] },
   },
   research: [],
 });
@@ -103,8 +106,58 @@ subscription.catch((error: Error) => log({ subscription: 'ended', error: error.m
 // the provider refuses sessions while anything else is on the agents' network.
 fs.writeFileSync(path.join(out, 'slug'), `${getInstallSlug(process.cwd())}\n`);
 
+// The agents and their dummy credentials exist before any session starts, as
+// on a live install: each session's browser identity is checked for emptiness
+// while the project holds secrets.
+//  - an Authorization secret for the allowed host and the relay name, granted
+//    to A and B: B has the credential and still cannot use it, because of its
+//    site list;
+//  - an `apikey` secret on a Supabase-like host (the case that broke Pawsie's
+//    signed-in browser runs), granted to A and D.
+for (const name of ['a', 'b', 'd']) {
+  const response = await fetch(`${api}/v1/agents`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: `E2E agent ${name.toUpperCase()}`, identifier: `ag-e2e-${name}` }),
+  });
+  if (!response.ok && response.status !== 409) throw new Error(`creating ag-e2e-${name} returned ${response.status}`);
+}
+// D's companion exists already and holds a credential: its browser identity must be refused.
+await onecli('POST', '/v1/agents', { name: 'E2E agent D (browser)', identifier: 'ag-e2e-d-browser' }).catch(() => {});
+const byIdentifier = async () =>
+  new Map(
+    ((await onecli('GET', '/v1/agents')) as Array<{ id: string; identifier: string }>).map((a) => [a.identifier, a.id]),
+  );
+let ids = await byIdentifier();
+const secrets: Array<{ hostPattern: string; headerName: string; valueFormat: string; value: string; to: string[] }> = [
+  ...['allowed.e2e.example.com', 'relay.home.lan', 'unlisted.e2e.example.com'].map((hostPattern) => ({
+    hostPattern,
+    headerName: 'Authorization',
+    valueFormat: 'Bearer {value}',
+    value: 'dummy-e2e-credential',
+    to: ['ag-e2e-a', 'ag-e2e-b'],
+  })),
+  {
+    hostPattern: 'supabase.e2e.example.com',
+    headerName: 'apikey',
+    valueFormat: '{value}',
+    value: 'dummy-e2e-secret-key',
+    to: ['ag-e2e-a', 'ag-e2e-d', 'ag-e2e-d-browser'],
+  },
+];
+for (const { hostPattern, headerName, valueFormat, value, to } of secrets) {
+  const secret = await onecli('POST', '/v1/secrets', {
+    name: `e2e dummy ${hostPattern}`,
+    type: 'generic',
+    value,
+    hostPattern,
+    injectionConfig: { headerName, valueFormat },
+  });
+  for (const identifier of to) await onecli('PUT', `/v1/agents/${ids.get(identifier)}/grants/secrets/${secret.id}`);
+}
+
 const leases: Record<string, GatewaySessionLease> = {};
-for (const name of ['a', 'b']) {
+for (const name of ['a', 'b', 'd']) {
   for (let attempt = 0; ; attempt++) {
     try {
       leases[name] = await provider.sessions.ensure(session(name), stop.signal);
@@ -132,20 +185,23 @@ for (const name of ['a', 'b']) {
   );
 }
 
-// A dummy credential for the allowed host and the relay name, granted to both
-// agents: B has the credential and still cannot use it, because of its site list.
+ids = await byIdentifier();
 const agents = (await onecli('GET', '/v1/agents')) as Array<{ id: string; identifier: string; accessToken?: string }>;
-for (const hostPattern of ['allowed.e2e.example.com', 'relay.home.lan', 'unlisted.e2e.example.com']) {
-  const secret = await onecli('POST', '/v1/secrets', {
-    name: `e2e dummy ${hostPattern}`,
-    type: 'generic',
-    value: 'dummy-e2e-credential',
-    hostPattern,
-    injectionConfig: { headerName: 'Authorization', valueFormat: 'Bearer {value}' },
-  });
-  for (const agent of agents.filter((a) => a.identifier.startsWith('ag-e2e-')))
-    await onecli('PUT', `/v1/agents/${agent.id}/grants/secrets/${secret.id}`);
-}
+// For run.sh's browser-identity checks: what OneCLI itself says each companion can use.
+fs.writeFileSync(
+  path.join(out, 'companions.json'),
+  JSON.stringify(
+    await Promise.all(
+      ['ag-e2e-a-browser', 'ag-e2e-b-browser', 'ag-e2e-d-browser'].map(async (identifier) => ({
+        identifier,
+        exists: ids.has(identifier),
+        effective: ids.has(identifier)
+          ? await onecli('GET', `/v1/agents/${ids.get(identifier)}/effective-credentials`)
+          : null,
+      })),
+    ),
+  ),
+);
 // For run.sh's leak checks only: the throwaway tokens the agents must never see.
 fs.writeFileSync(path.join(out, 'onecli-tokens.txt'), agents.map((a) => `${a.accessToken ?? ''}\n`).join(''), {
   mode: 0o600,

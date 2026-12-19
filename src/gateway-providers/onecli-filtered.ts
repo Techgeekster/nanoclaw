@@ -16,6 +16,10 @@
  *     against the session's runtime identity, and the bridge hands it to the
  *     front with each approved request (see `iron-proxy-approval.ts`). The
  *     entry is dropped when the session's lease ends.
+ *   - beside it sits the token of the agent's browser identity, a companion
+ *     OneCLI agent with no credentials (`onecli-browser-identity.ts`). The
+ *     front sends a browser's requests upstream with that one, so OneCLI never
+ *     injects a stored secret into a web page's requests.
  *
  * The bridge runs egress-only: it decides network access (per-agent site list,
  * cards for unlisted sites, research mode) and nothing about credentials.
@@ -49,6 +53,13 @@ import {
 import { IronProxyApprovalBridge, type IronApprovalIdentity } from './iron-proxy-approval.js';
 import { signedWorkloadToken } from './iron-proxy.js';
 import { ONECLI_APP_HOSTS, ONECLI_APP_HOST_SUFFIXES, ONECLI_APP_IDS } from './onecli-filtered-app-hosts.js';
+import {
+  browserAgentIdentifier,
+  emptinessProblem,
+  ensureBrowserIdentity,
+  onecliBrowserIdentityClient,
+  proxyAuthorizationFromUrl,
+} from './onecli-browser-identity.js';
 import { combinedCaBundle, stageOnecliFile } from './onecli-files.js';
 
 export const ONECLI_FILTERED_KIND = 'onecli-filtered';
@@ -198,15 +209,9 @@ export function filteredContribution(
   const env = { ...(base.env ?? {}) };
   const upstream = env.HTTPS_PROXY ?? env.https_proxy;
   if (!upstream) throw new Error('OneCLI gave this session no HTTPS proxy; refusing to run it unfiltered');
-  if (!URL.canParse(upstream)) throw new Error('OneCLI gave this session a proxy that is not a URL');
-  const parsed = new URL(upstream);
-  const username = decodeURIComponent(parsed.username);
-  const password = decodeURIComponent(parsed.password);
-  if (!username && !password) throw new Error('OneCLI gave this session a proxy without a credential');
   // What any HTTP client would send for that proxy URL; the token's own format is not looked at.
-  const upstreamProxyAuthorization = `Basic ${Buffer.from(`${username}:${password}`, 'utf8').toString('base64')}`;
-  if (!/^[\x20-\x7e]+$/.test(upstreamProxyAuthorization) || upstreamProxyAuthorization.length > 4096)
-    throw new Error('OneCLI proxy credential cannot be presented as a header');
+  const { header: upstreamProxyAuthorization, username, password } = proxyAuthorizationFromUrl(upstream);
+  const parsed = new URL(upstream);
 
   const token = signedWorkloadToken(input.runtimeIdentity, material.identityKey);
   const front = `http://workload:${encodeURIComponent(token)}@${material.frontHost}:${material.port}`;
@@ -337,6 +342,8 @@ export async function listEgressMembers(network: string): Promise<EgressMember[]
 
 interface LiveLease extends IronApprovalIdentity {
   upstreamProxyAuthorization: string;
+  /** The browser identity's credential; absent when it could not be verified empty. */
+  upstreamBrowserProxyAuthorization?: string;
   unavailable?: string;
   notify?: (reason: string) => void;
 }
@@ -450,6 +457,20 @@ export interface OnecliFilteredDeps {
   /** The agents' network (`NANOCLAW_EGRESS_NETWORK`). */
   egressNetwork?: string;
   egressMembers?: (network: string) => Promise<EgressMember[]>;
+  /**
+   * The agent's browser identity (FORK-README "Browser identity"): its
+   * Proxy-Authorization value, or a throw when it cannot be had or is not
+   * provably empty. By default the companion OneCLI agent.
+   */
+  browserIdentity?: (agent: { identifier: string; name: string }) => Promise<string>;
+  /**
+   * Re-checks a live browser identity (review M1): '' while the companion is
+   * still provably empty, else why not (a throw counts as not empty). By
+   * default `emptinessProblem` on the companion OneCLI agent.
+   */
+  browserRecheck?: (agent: { identifier: string }) => Promise<string>;
+  /** How often live browser identities are re-checked; default 60 s. */
+  browserRecheckMs?: number;
 }
 
 /**
@@ -495,6 +516,52 @@ export function defineOnecliFilteredProvider(deps: OnecliFilteredDeps = {}): Gat
   const frontRunning = deps.frontRunning ?? containerRunning;
   const egressNetwork = deps.egressNetwork ?? EGRESS_NETWORK;
   const egressMembers = deps.egressMembers ?? listEgressMembers;
+  let browserClient: ReturnType<typeof onecliBrowserIdentityClient> | undefined;
+  const browserIdentity =
+    deps.browserIdentity ??
+    ((agent: { identifier: string; name: string }) =>
+      ensureBrowserIdentity((browserClient ??= onecliBrowserIdentityClient()), agent));
+  const browserRecheck =
+    deps.browserRecheck ??
+    ((agent: { identifier: string }) => {
+      const client = (browserClient ??= onecliBrowserIdentityClient());
+      return emptinessProblem((apiPath) => client.fetchJson(apiPath), browserAgentIdentifier(agent.identifier));
+    });
+  let browserMonitor: NodeJS.Timeout | null = null;
+  let rechecking = false;
+  /**
+   * Review M1: a credential attached to a companion after its session started
+   * must not reach that session's browsers. Once per interval, every agent
+   * group with a live browser identity is checked again (one OneCLI check per
+   * group, not per session); any problem, or a failed check, drops the browser
+   * identity from that group's leases, so its browser requests get 403.
+   */
+  const recheckBrowsers = async (): Promise<void> => {
+    if (rechecking) return;
+    rechecking = true;
+    try {
+      const groups = new Set(
+        [...leases.values()].filter((l) => l.upstreamBrowserProxyAuthorization).map((l) => l.agentGroupId),
+      );
+      for (const agentGroupId of groups) {
+        let problem: string;
+        try {
+          problem = await browserRecheck({ identifier: agentGroupId });
+        } catch (error) {
+          problem = `could not re-check it (${error instanceof Error ? error.message : 'unknown'})`;
+        }
+        if (!problem) continue;
+        log.error('Egress filter: dropping the browser identity; browser requests will be refused', {
+          agentGroupId,
+          reason: problem,
+        });
+        for (const lease of leases.values())
+          if (lease.agentGroupId === agentGroupId) delete lease.upstreamBrowserProxyAuthorization;
+      }
+    } finally {
+      rechecking = false;
+    }
+  };
   /** '' when the agents' network holds only what it may; a failed inspection is a problem too. */
   const membershipProblem = async (configured: OnecliFilterSettings): Promise<string> => {
     let members: EgressMember[];
@@ -598,24 +665,52 @@ export function defineOnecliFilteredProvider(deps: OnecliFilteredDeps = {}): Gat
       throw error;
     }
 
+    // Fail closed for browsers alone: without a verified-empty browser
+    // identity the session runs, and the front refuses its browser requests
+    // rather than send them as the agent.
+    let upstreamBrowserProxyAuthorization: string | undefined;
+    try {
+      upstreamBrowserProxyAuthorization = await browserIdentity({
+        identifier: input.key.agentGroupId,
+        name: input.groupName,
+      });
+      if (upstreamBrowserProxyAuthorization === filtered.upstreamProxyAuthorization)
+        throw new Error("the browser identity is the agent's own OneCLI identity");
+    } catch (error) {
+      upstreamBrowserProxyAuthorization = undefined;
+      log.error('Egress filter: no browser identity for this session; its browser requests will be refused', {
+        agentGroupId: input.key.agentGroupId,
+        sessionId: input.key.sessionId,
+        reason: error instanceof Error ? error.message : 'unknown',
+      });
+    }
     const lease: LiveLease = {
       runtimeIdentity: input.runtimeIdentity,
       sessionId: input.key.sessionId,
       agentGroupId: input.key.agentGroupId,
       groupName: input.groupName,
       upstreamProxyAuthorization: filtered.upstreamProxyAuthorization,
+      ...(upstreamBrowserProxyAuthorization ? { upstreamBrowserProxyAuthorization } : {}),
     };
     leases.set(input.runtimeIdentity, lease);
     if (!monitor) {
       monitor = setInterval(() => void probe(), 2_000);
       monitor.unref();
     }
+    if (!browserMonitor) {
+      browserMonitor = setInterval(() => void recheckBrowsers(), deps.browserRecheckMs ?? 60_000);
+      browserMonitor.unref();
+    }
     // Revocation: the mapping goes with the lease, and so does any open card.
     const close = () => {
       if (leases.get(input.runtimeIdentity) !== lease) return;
       leases.delete(input.runtimeIdentity);
       currentBridge().cancelIdentity(input.runtimeIdentity);
-      if (leases.size === 0) stopMonitor();
+      if (leases.size === 0) {
+        stopMonitor();
+        if (browserMonitor) clearInterval(browserMonitor);
+        browserMonitor = null;
+      }
     };
     if (signal.aborted) close();
     else signal.addEventListener('abort', close, { once: true });

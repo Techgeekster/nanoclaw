@@ -40,7 +40,7 @@ export ONECLI_GATEWAY_CONTAINER=oclf-onecli
 # throwaway OneCLI is not run from compose, so this stands in for them.
 export NANOCLAW_ONECLI_COMPOSE_DIR="$out/onecli-compose"
 local_names="relay.home.lan"
-skip_verify="allowed.e2e.example.com,unlisted.e2e.example.com,relay.home.lan,other.home.lan"
+skip_verify="allowed.e2e.example.com,unlisted.e2e.example.com,supabase.e2e.example.com,relay.home.lan,other.home.lan"
 
 exists() { docker inspect "$1" >/dev/null 2>&1; }
 network() { docker network inspect "$1" >/dev/null 2>&1; }
@@ -69,7 +69,7 @@ up() {
   fi
   if ! exists oclf-mock; then
     docker run -d --name oclf-mock --user 0 --network oclf-up \
-      --network-alias allowed.e2e.example.com --network-alias unlisted.e2e.example.com \
+      --network-alias allowed.e2e.example.com --network-alias unlisted.e2e.example.com --network-alias supabase.e2e.example.com \
       -v "$here/mock-upstream.mjs:/mock-upstream.mjs:ro" --entrypoint node "$tools_image" /mock-upstream.mjs >/dev/null
     docker network connect --alias relay.home.lan --alias other.home.lan oclf-lan oclf-mock
   fi
@@ -206,12 +206,57 @@ run_tests() {
   r="$(agent a "$trust; agent-browser open https://allowed.e2e.example.com/echo >/dev/null 2>&1; agent-browser get text body; agent-browser close >/dev/null 2>&1")"
   check "Chromium trusts the front's CA (imported as the agent-runner does)" "$r" 'trusted=1'
   check "the page loads through both hops (Chromium answered the front's 407 with the agent's identity)" "$r" '"origin":"mock-upstream"'
-  check "OneCLI knew the agent: it injected the agent's credential" "$r" '"authorization":"Bearer dummy-e2e-credential"'
+  # Browser identity: Chromium's requests carry Fetch Metadata, so they go upstream
+  # as the agent's credential-free companion, and OneCLI injects nothing.
+  refuse "OneCLI injected nothing into the browser's request (browser identity)" "$r" 'dummy-e2e-credential'
   browser_decisions="$(decisions | tail -n +"$((before + 1))")"
   check "the decision named agent A" "$browser_decisions" '"agent":"ag-e2e-a","host":"allowed.e2e.example.com"'
   refuse "no browser background traffic reached the front (update, component, sync, safe-browsing hosts)" "$browser_decisions" '"host":"[^"]*(google|gstatic|gvt1|duckduckgo)'
   r="$(agent b "$trust; agent-browser open https://allowed.e2e.example.com/echo >/dev/null 2>&1; agent-browser get text body; agent-browser close >/dev/null 2>&1")"
   refuse "agent B's browser, with no site list, gets nothing from the origin" "$r" 'mock-upstream'
+
+  echo "(l) browser identity: OneCLI injects nothing into browser requests"
+  r="$(agent a "$get https://supabase.e2e.example.com/auth/v1/user -H 'apikey: client-anon-key'")"
+  check "curl (no Fetch Metadata) goes as the agent: OneCLI injects the stored key" "$r" '"apikey":"dummy-e2e-secret-key"'
+  r="$(agent a "$get https://supabase.e2e.example.com/auth/v1/user -H 'apikey: client-anon-key' -H 'Sec-Fetch-Mode: cors' -H 'Sec-Fetch-Site: cross-site'")"
+  check "the same call with a browser's Fetch Metadata goes through (200)" "$r" 'HTTP 200'
+  check "and the client's own apikey arrives untouched" "$r" '"apikey":"client-anon-key"'
+  refuse "and the stored key is not injected" "$r" 'dummy-e2e-secret-key'
+  r="$(agent a "$get https://supabase.e2e.example.com/x -H 'Sec-Fetch-Site: same-origin' -H 'Authorization: Bearer page-token'")"
+  check "Sec-Fetch-Site alone also selects the browser identity" "$r" '"authorization":"Bearer page-token"'
+  refuse "with nothing injected" "$r" 'dummy-e2e-secret-key'
+  page='const r = await fetch("/auth/v1/user", { headers: { apikey: "client-anon-key" } }); return await r.text()'
+  r="$(agent a "$trust; agent-browser open https://supabase.e2e.example.com/ >/dev/null 2>&1; agent-browser get text body; echo; agent-browser eval '(async () => { $page })()'; agent-browser close >/dev/null 2>&1")"
+  check "a real headless Chromium page loads the origin" "$r" '"origin":"mock-upstream"'
+  check "its fetch() reaches the origin with the page's own apikey" "$r" 'apikey[^a-z]+client-anon-key'
+  check "and with Chromium's Fetch Metadata" "$r" 'sec-fetch-mode[^a-z]+cors'
+  refuse "OneCLI injected nothing into the page or its fetch()" "$r" 'dummy-e2e-secret-key'
+  # WebSocket handshakes (review H1): a browser's carries an Origin and maybe no Fetch Metadata.
+  upgrade() { docker logs oclf-mock 2>&1 | grep "^UPGRADE {\"path\":\"$1"; }
+  r="$(agent a "node /ws-client.mjs supabase.e2e.example.com /ws-cli")"
+  check "a CLI WebSocket (no Origin, like Codex's model socket) gets through" "$r" 'WS OK 101'
+  check "and goes as the agent: OneCLI injects the stored key into its handshake" "$(upgrade /ws-cli)" 'dummy-e2e-secret-key'
+  r="$(agent a "node /ws-client.mjs supabase.e2e.example.com /ws-origin 'Origin: https://supabase.e2e.example.com'")"
+  check "a WebSocket with an Origin gets through" "$r" 'WS OK 101'
+  refuse "and goes as the browser identity: nothing injected" "$(upgrade /ws-origin)" 'dummy-e2e-secret-key'
+  wsjs='await new Promise((ok, no) => { const w = new WebSocket("wss://supabase.e2e.example.com/ws-chromium"); w.onopen = () => { w.close(); ok(); }; w.onerror = () => no(new Error("ws failed")); }); return "ws-open"'
+  r="$(agent a "$trust; agent-browser open https://supabase.e2e.example.com/ >/dev/null 2>&1; agent-browser eval '(async () => { $wsjs })()'; agent-browser close >/dev/null 2>&1")"
+  check "a real Chromium page opens a WebSocket through both hops" "$r" 'ws-open'
+  check "its handshake reached the origin with the page's Origin" "$(upgrade /ws-chromium)" '"origin":"https://supabase.e2e.example.com"'
+  refuse "and OneCLI injected nothing into it" "$(upgrade /ws-chromium)" 'dummy-e2e-secret-key'
+  echo "        (Chromium's handshake Fetch Metadata: $(upgrade /ws-chromium | grep -oE '"sec-fetch-[a-z]+":"[^"]*"' | paste -sd' ' || true))"
+  r="$(agent a "node -e \"fetch('https://supabase.e2e.example.com/node-fetch', { headers: { apikey: 'placeholder' } }).then(r => r.text()).then(t => console.log(t), e => console.log('node-fetch failed ' + e))\"")"
+  check "Node's built-in fetch (sends Sec-Fetch-Mode: cors) still goes as the agent: key injected" "$r" '"apikey":"dummy-e2e-secret-key"'
+  companions="$(cat "$out/companions.json")"
+  check "OneCLI holds a companion per agent ('<agent>-browser')" "$companions" '"identifier":"ag-e2e-a-browser","exists":true'
+  check "and says A's companion can use nothing" "$companions" '"identifier":"ag-e2e-a-browser","exists":true,"effective":\{[^}]*"mode":"selective","secrets":\[\],"connections":\[\]'
+  r="$(agent d "$get https://supabase.e2e.example.com/auth/v1/user -H 'apikey: client-anon-key'")"
+  check "agent D (whose companion holds a credential) still works as itself" "$r" '"apikey":"dummy-e2e-secret-key"'
+  r="$(agent d "$get https://supabase.e2e.example.com/auth/v1/user -H 'apikey: client-anon-key' -H 'Sec-Fetch-Dest: empty'")"
+  check "but its browser requests are refused (403), never sent as D" "$r" 'HTTP 403'
+  refuse "and nothing reached the origin" "$r" 'mock-upstream'
+  check "the host logged why D has no browser identity" "$(cat "$out/host.log")" 'no browser identity.*ag-e2e-d|ag-e2e-d.*no browser identity|grants is not empty'
+  check "the front logged the refusal" "$(docker logs oclf-front 2>&1)" 'refused a browser request to supabase.e2e.example.com:443'
 
   echo "(i) loopback bypasses the proxy (local dev servers, Playwright against them)"
   local serve='node -e "require(\"http\").createServer((q, s) => s.end(\"local-dev-ok\")).listen(4173, \"127.0.0.1\")" & sleep 1;'

@@ -84,6 +84,53 @@ type upstreamConfig struct {
 // upstream for this agent. Opaque here, so any token format or scheme works.
 const upstreamAuthHeader = "x-nanoclaw-upstream-proxy-authorization"
 
+// upstreamBrowserAuthHeader (fork, FORK-README "Browser identity") is the same
+// for the agent's browser identity: a second upstream identity that holds no
+// credentials, so the upstream proxy injects nothing into a browser's requests.
+// A browser's page sends its own public keys (a Supabase anon apikey); the
+// upstream proxy would overwrite them with the agent's stored secret.
+const upstreamBrowserAuthHeader = "x-nanoclaw-upstream-browser-proxy-authorization"
+
+// upstreamCredentials are the two upstream identities the bridge returns with
+// an approval: the agent's own, and its browser identity ("" when absent).
+type upstreamCredentials struct {
+	main, browser string
+}
+
+// browserRequest reports whether a request came from a web browser's page.
+// Chromium and Firefox put Fetch Metadata on every HTTPS request: Sec-Fetch-Site
+// and Sec-Fetch-Dest are the two that only browsers send (Node's built-in fetch
+// and WebSocket, undici, send Sec-Fetch-Mode alone, so that one does not count).
+// A browser's WebSocket handshake may carry no Fetch Metadata, but always an
+// Origin, which CLI WebSocket clients (Codex, Node, Bun, curl) do not send.
+// Header names are case-insensitive; any value counts. A client can only use
+// this to choose the identity with fewer credentials, never more.
+func browserRequest(h http.Header) bool {
+	for _, name := range []string{"Sec-Fetch-Site", "Sec-Fetch-Dest"} {
+		if _, ok := h[name]; ok {
+			return true
+		}
+	}
+	if _, ok := h["Origin"]; ok {
+		for _, value := range h.Values("Upgrade") {
+			if strings.EqualFold(strings.TrimSpace(value), "websocket") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// upstreamCredential picks the upstream identity for one request. A browser
+// request goes with the browser identity alone, model hosts included, and
+// never falls back to the agent's own: "" (refused) when there is none.
+func upstreamCredential(h http.Header, creds upstreamCredentials) (credential string, browser bool) {
+	if browserRequest(h) {
+		return creds.browser, true
+	}
+	return creds.main, false
+}
+
 type gateway struct {
 	cfg       config
 	ca        tls.Certificate
@@ -547,7 +594,7 @@ var forwardable = regexp.MustCompile(`^[A-Z]{1,16}$`)
 // front says so itself in metadata, so the bridge need not trust the method.
 // The second result is the agent's upstream Proxy-Authorization (upstream mode):
 // set only on an approved request, and only from the bridge's own reply.
-func (g *gateway) approve(ctx context.Context, r *http.Request, identity string, unlisted bool, account string, preflight bool) (bool, string, error) {
+func (g *gateway) approve(ctx context.Context, r *http.Request, identity string, unlisted bool, account string, preflight bool) (bool, upstreamCredentials, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(g.cfg.TimeoutMS)*time.Millisecond)
 	defer cancel()
 	ctx = metadata.AppendToOutgoingContext(ctx, "x-iron-workload-identity", identity, "x-iron-host-listing", listing(unlisted))
@@ -563,7 +610,7 @@ func (g *gateway) approve(ctx context.Context, r *http.Request, identity string,
 	} else {
 		summary, err := g.summarize(ctx, r)
 		if err != nil {
-			return false, "", err
+			return false, upstreamCredentials{}, err
 		}
 		ctx = metadata.AppendToOutgoingContext(ctx, "x-iron-approval-summary", base64.StdEncoding.EncodeToString(summary), "x-iron-request-payload", requestPayload(r))
 	}
@@ -571,15 +618,15 @@ func (g *gateway) approve(ctx context.Context, r *http.Request, identity string,
 	reply, err := g.bridge.TransformRequest(ctx, &pb.TransformRequestRequest{Request: safeRequest(r)}, grpc.Header(&header))
 	// No custom responses or request mutations are accepted from the decision service.
 	if err != nil || reply == nil || reply.Action != pb.TransformAction_TRANSFORM_ACTION_CONTINUE || reply.Response != nil || reply.ModifiedRequest != nil {
-		return false, "", err
+		return false, upstreamCredentials{}, err
 	}
-	return true, upstreamAuth(header), nil
+	return true, upstreamCredentials{main: upstreamAuth(header, upstreamAuthHeader), browser: upstreamAuth(header, upstreamBrowserAuthHeader)}, nil
 }
 
-// upstreamAuth reads exactly one well-formed credential from the bridge's reply
-// metadata; anything else is "", which upstream mode refuses.
-func upstreamAuth(header metadata.MD) string {
-	values := header.Get(upstreamAuthHeader)
+// upstreamAuth reads exactly one well-formed credential under name from the
+// bridge's reply metadata; anything else is "", which upstream mode refuses.
+func upstreamAuth(header metadata.MD, name string) string {
+	values := header.Get(name)
 	if len(values) != 1 {
 		return ""
 	}
@@ -709,7 +756,7 @@ func (g *gateway) forward(r *http.Request, identity, tunnel string) *http.Respon
 	if err != nil {
 		return deny(r, 403)
 	}
-	ok, credential, err := g.approve(r.Context(), r, identity, unlisted, account, false)
+	ok, credentials, err := g.approve(r.Context(), r, identity, unlisted, account, false)
 	if err != nil || !ok {
 		return deny(r, 403)
 	}
@@ -721,9 +768,14 @@ func (g *gateway) forward(r *http.Request, identity, tunnel string) *http.Respon
 	transport, upgrades := g.transport, g.upgrades
 	if g.pools != nil {
 		// No credential in the approval (a mapping miss) is a refusal: without one
-		// the upstream proxy would serve a raw, uninspected tunnel.
+		// the upstream proxy would serve a raw, uninspected tunnel. A browser
+		// request uses the browser identity or nothing (fork, "Browser identity").
+		credential, browser := upstreamCredential(r.Header, credentials)
 		pool, err := g.pools.get(credential)
 		if err != nil {
+			if browser {
+				log.Printf("refused a browser request to %s for %s: no browser identity for this session", target, identity)
+			}
 			return deny(r, 403)
 		}
 		transport, upgrades = pool.transport, pool.upgrades
