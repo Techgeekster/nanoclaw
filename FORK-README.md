@@ -408,6 +408,13 @@ Before the review:
 
 #### Cutover (not done; each step needs Tia's go-ahead)
 
+**Staged 2026-12-19, ready for the restart:**
+- Steps 2–4 below are done: the front is running, and `local-hosts.json` holds the four relay names.
+- The proposed site lists are at `data/session-materials/onecli-filter/agent-permissions.proposed.json`, drafted from about one day of inventory plus known needs, for Tia to review.
+- Steps 1, 5, 6 and the first part of 7 are scripted in `~/.local/share/nanoclaw-onecli-filter/cutover.sh`, outside git. The script installs the lists if `data/agent-permissions.json` is absent, flips `.env`, builds, stamps and restarts.
+- `rollback.sh` sits next to it.
+- The parked Iron-only systemd units (`fork-google-accounts.service`, `fork-google-accounts-check.timer`, `nanoclaw-github-app-token.timer`) still point at scripts that exist only on `iron-proxy-switch`. They now fail harmlessly until disabled.
+
 Expected downtime: one host restart (about a minute). Every running agent container is stopped at that restart and comes back on its next message, so work in progress is lost. Pick a quiet moment.
 
 1. **Site lists first.** Behind the filter every site that is not on an agent's list asks or is refused, where today everything passes. Review the egress inventory per agent and write the lists: `pnpm exec tsx scripts/fork-seed-agent-permissions.ts --inventory`, then `--write`, then `ncl permissions set` for what each agent needs. Scheduled tasks are refused unlisted sites outright, so their sites must be listed.
