@@ -66,6 +66,14 @@ environment you need, or `onecli` isn't available in this container.
 Request the real host from the secret; the gateway adds the `apikey` header
 for that host. Don't set `apikey` yourself.
 
+**Never send an `Authorization` header to the Supabase host**, not even a
+placeholder or `Bearer $apikey`. Supabase reads `Authorization` before the
+injected `apikey`, so a placeholder there gets 401/403. Admin endpoints
+(`/auth/v1/admin/...`) work with the injected `apikey` alone. When a client
+library insists on a key, give it a placeholder only as the `apikey`, and make
+sure it doesn't also copy it into `Authorization` (supabase-js does by default;
+use plain `fetch`/`curl` for admin calls instead).
+
 ```bash
 # DEV_HOST = hostPattern of the "…Development" secret
 curl -s "https://$DEV_HOST/rest/v1/<table>?select=*&limit=5"
@@ -85,9 +93,10 @@ Notes:
   secret key it **bypasses RLS**, so treat every write as real and always
   filter updates/deletes tightly.
 - A secret only matches its own project host. A dev secret will not
-  authenticate against the prod host and vice versa; if you get 401/403 on the
-  host you just looked up, re-check that you used the host from the *same*
-  secret, and re-run the lookup rather than trying the other environment.
+  authenticate against the prod host and vice versa. On a 401/403, first check
+  that you sent no `Authorization` header (see above); then check that you used
+  the host from the *same* secret, and re-run the lookup rather than trying the
+  other environment.
 - If the request is blocked or returns a gateway policy error, respect it and
   report it. Don't retry against the other environment as a workaround.
 - Local disposable stacks (`ncl test-envs`) are separate: use them for

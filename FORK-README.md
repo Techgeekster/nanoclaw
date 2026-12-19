@@ -592,7 +592,7 @@ Each entry gives the commit(s) and the reason. Run `git log upstream/main..main`
 | Skill | Where | What / why |
 |---|---|---|
 | `monitor-pr` | container | Watches a PR's whole CI pipeline and bot reviews, fixes issues, posts one-line updates, never resolves review threads unless told to, deletes its checkout when done |
-| `supabase-access` | container | How agents reach the app's Supabase (dev by default; secrets looked up by name, never printed) |
+| `supabase-access` | container | How agents reach the app's Supabase (dev by default; secrets looked up by name, never printed). Since 2026-12-19 it forbids an `Authorization` header to Supabase: a placeholder there overrides the injected `apikey` and gets 403, which stalled Pawsie's staging seed |
 | `test-envs` | container | How agents use `ncl test-envs` |
 | `clear-review` | container | The fresh-session half of `/clear-review` |
 | `disk-cleanup` | host | Removes finished update snapshots, idle and fully saved worker clones, and week-old Docker build cache, trims the WSL disk, and warns when a compaction is due. Weekly via the timer in section 7. Overlaps Ruby's `checkout-sweep` task, which judges clones by PR state from inside the container and rarely deleted anything |
