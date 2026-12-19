@@ -475,6 +475,12 @@ Nothing in OneCLI changes at cutover, so rollback is configuration only.
 2. Stop the host, stop the agent containers started behind the filter (they hold a front identity and sit on the internal network, so they cannot work under plain OneCLI), start the host. They come back on their next message.
 3. The front may stay running, idle, or be removed with `docker rm -f nanoclaw-egress-front-a69ebab7`. Its material can stay for the next attempt.
 
+#### After a WSL or Docker restart (2026-12-19)
+
+Docker Desktop can start the front (restart policy `unless-stopped`) before WSL's files are ready. The bind mount then comes up empty, the front cannot read `front.json`, it crash-loops, and every agent loses internet. This happened on the first WSL restart after cutover.
+
+**Fix:** `scripts/fork-egress-front-ensure.sh` runs before every host start, from the systemd drop-in `~/.config/systemd/user/nanoclaw-v2-a69ebab7.service.d/egress-front.conf` (`ExecStartPre=-…`, `TimeoutStartSec=300`). It waits up to 60 s for Docker. If the front has been running steadily for 5 s, it does nothing, so an ordinary host restart has no egress blip. Otherwise it restarts the container; if that does not help, it reruns `fork-onecli-filter-setup.ts`, which recreates it. It never fails the host start, and its output goes to `logs/nanoclaw.log` (lines start `[egress-front-ensure]`). To remove: delete the drop-in and run `systemctl --user daemon-reload`.
+
 #### When OneCLI is upgraded (3.3.1, upstream PR #4674)
 
 1. Regenerate `onecli-filtered-app-hosts.ts` from the new `apps.rs` and update the version in its header.
