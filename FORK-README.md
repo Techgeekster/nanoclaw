@@ -215,6 +215,8 @@ These are the easiest things to lose. If you rebuild the install, recreate them.
 
 **New agent groups need all of add-rtk Step 4**, the `PreToolUse` hook as well as `PATH` and the env entries. Without the hook, rtk sits unused. *Why:* Pawsie (created 2026-12-16) got the mount, PATH and env but not the hook, so none of its ~1,800 Bash calls in its first day went through rtk. `/rtk-check` caught it as `hook=MISSING` and the hook was added 2026-12-17.
 
+**`claude -p` with `--allowedTools` must allow the rtk forms too (2026-12-19).** Inside an agent that has the hook, a nested `claude -p` inherits it, so `git log` runs as `rtk git log`. `--allowedTools` matches the command text exactly, so a rewritten command falls outside a list like `Bash(git log:*)` and is held, which stalls a non-interactive run. List every form, for example `Bash(git log:*),Bash(rtk git log:*)`, and keep the list narrow. *Why:* Pawsie's `groups/pawsavvy/scripts/local-review.sh` held every allowed command this way, which parked PR #979. Pawsie fixed the script on 2026-12-19 by allowing the rewritten forms of `git log`, `git diff`, `gh pr diff` and `gh pr view`, still with nothing that posts.
+
 ### Usage monitor: alerts and channel topics (2026-12-03)
 
 **What it is.** Live Claude and ChatGPT usage plus Cursor's availability, shown in the topic of #general, #paw-savvy and #home-assistant (e.g. `Claude 5h 11% · wk 14% · ChatGPT 22%/mo · Cursor ok · on Claude`), plus one DM to Tia when any usage window reaches 75%.
