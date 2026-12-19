@@ -7,7 +7,7 @@ description: Let the Unifi Manager agent check Avast on PicklePad and ask for re
 
 See `FORK-README.md`, "Avast access for Unifi Manager", for why this exists (the 2026-12-18 "ET WORM TheMoon" false positive) and the read-only log mounts that go with it.
 
-**Status:** built and tested on the host, **not enabled**. A Fable review comes before go-live, and each go-live step needs Tia's explicit yes.
+**Status:** live since 2026-12-19 (Fable-reviewed, EICAR-tested).
 
 ## What it does
 
