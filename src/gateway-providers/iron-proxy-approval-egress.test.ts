@@ -22,6 +22,7 @@ import {
   IRON_PROXY_LISTING_METADATA,
   IRON_PROXY_PREFLIGHT_METADATA,
   IronProxyApprovalBridge,
+  UPSTREAM_BROWSER_PROXY_AUTHORIZATION_METADATA,
   UPSTREAM_PROXY_AUTHORIZATION_METADATA,
   type IronApprovalIdentity,
 } from './iron-proxy-approval.js';
@@ -60,20 +61,22 @@ function lease(session: string, upstreamProxyAuthorization?: string): IronApprov
 function ask(
   session: string,
   options: { method?: string; host?: string; extra?: Record<string, string> } = {},
-): Promise<{ action: number; upstream: string[] }> {
+): Promise<{ action: number; upstream: string[]; browser: string[] }> {
   const metadata = new grpc.Metadata();
   metadata.set(IRON_PROXY_IDENTITY_METADATA, `install/group/${session}`);
   for (const [key, value] of Object.entries(options.extra ?? {})) metadata.set(key, value);
   const host = options.host ?? 'example.org';
   return new Promise((resolve, reject) => {
     let upstream: string[] = [];
+    let browser: string[] = [];
     const call = client.transformRequest(
       { request: { method: options.method ?? 'GET', url: `https://${host}/page`, host } },
       metadata,
-      (error, response) => (error ? reject(error) : resolve({ action: response.action, upstream })),
+      (error, response) => (error ? reject(error) : resolve({ action: response.action, upstream, browser })),
     );
     call.on('metadata', (reply: grpc.Metadata) => {
       upstream = reply.get(UPSTREAM_PROXY_AUTHORIZATION_METADATA).map(String);
+      browser = reply.get(UPSTREAM_BROWSER_PROXY_AUTHORIZATION_METADATA).map(String);
     });
   });
 }
@@ -191,6 +194,52 @@ describe('egress-only approval bridge', () => {
     // Nothing about credentials or request contents reaches the card.
     expect(JSON.stringify(seen)).not.toContain('aoc_agent-token');
     expect(JSON.stringify(seen)).not.toContain(Buffer.from('x:aoc_agent-token').toString('base64'));
+  });
+
+  it('returns the session’s browser identity beside its own, only with an approval, and never another session’s', async () => {
+    leases.set('install/group/a', { ...lease('a', TOKEN), upstreamBrowserProxyAuthorization: 'Basic browser-a' });
+    leases.set('install/group/b', {
+      ...lease('b', 'Basic other-agent'),
+      upstreamBrowserProxyAuthorization: 'Basic browser-b',
+    });
+    const a = await ask('a');
+    const b = await ask('b');
+    expect(decoded(a.upstream)).toEqual([TOKEN]);
+    expect(decoded(a.browser)).toEqual(['Basic browser-a']);
+    expect(decoded(b.browser)).toEqual(['Basic browser-b']);
+
+    answer = async () => 'deny';
+    const denied = await ask('a');
+    expect(denied.action).toBe(REJECT);
+    expect(denied.browser).toEqual([]);
+    const preflight = await ask('a', { method: 'CONNECT', extra: { [IRON_PROXY_PREFLIGHT_METADATA]: '1' } });
+    expect(preflight.browser).toEqual([]);
+  });
+
+  it('sends no browser identity when the session has none, or a malformed one, or its own token again', async () => {
+    const none = await ask('a');
+    expect(none.action).toBe(CONTINUE);
+    expect(decoded(none.upstream)).toEqual([TOKEN]);
+    expect(none.browser).toEqual([]);
+    for (const bad of ['Basic a\r\nX: 1', 'x'.repeat(5000), TOKEN]) {
+      leases.set('install/group/a', { ...lease('a', TOKEN), upstreamBrowserProxyAuthorization: bad });
+      const result = await ask('a');
+      expect(result.action).toBe(CONTINUE);
+      expect(result.browser).toEqual([]);
+    }
+  });
+
+  it('drops the browser identity with the lease, like the agent’s own', async () => {
+    leases.set('install/group/a', { ...lease('a', TOKEN), upstreamBrowserProxyAuthorization: 'Basic browser-a' });
+    let release!: (decision: GatewayApprovalDecision) => void;
+    answer = () => new Promise((resolve) => (release = resolve));
+    const pending = ask('a');
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    leases.delete('install/group/a');
+    release('approve');
+    const result = await pending;
+    expect(result.action).toBe(REJECT);
+    expect(result.browser).toEqual([]);
   });
 
   it('refuses a body summary: this mode never reads request bodies', async () => {

@@ -18,6 +18,7 @@ import type {
 } from './gateway-provider-registry.js';
 import { getGatewayProviderRegistration } from './gateway-provider-registry.js';
 import type { IronApprovalIdentity } from './iron-proxy-approval.js';
+import { log } from '../log.js';
 import { combinedCaBundle, stageOnecliFile } from './onecli-files.js';
 import {
   defineOnecliFilteredProvider,
@@ -42,6 +43,7 @@ const ONECLI_PROXY = `http://x:${TOKEN}@host.docker.internal:10255`;
 const ONECLI_CA = '-----BEGIN CERTIFICATE-----\nT05FQ0xJ\n-----END CERTIFICATE-----';
 const FRONT_CA = '-----BEGIN CERTIFICATE-----\nRlJPTlQ=\n-----END CERTIFICATE-----\n';
 const KEY = Buffer.alloc(32, 7);
+const BROWSER_AUTH = `Basic ${Buffer.from('x:aoc_browser-companion-token').toString('base64')}`;
 
 let root: string;
 let dataDir: string;
@@ -239,6 +241,9 @@ function harness(
     frontRunning?: boolean;
     base?: Partial<GatewayProviderDefinition>;
     members?: () => Promise<EgressMember[]>;
+    browserIdentity?: (agent: { identifier: string; name: string }) => Promise<string>;
+    browserRecheck?: (agent: { identifier: string }) => Promise<string>;
+    browserRecheckMs?: number;
   } = {},
 ) {
   const released: unknown[] = [];
@@ -279,6 +284,9 @@ function harness(
     base: () => base,
     lockdown: () => options.lockdown ?? true,
     frontRunning: async () => frontRunning,
+    browserIdentity: options.browserIdentity ?? (async () => BROWSER_AUTH),
+    browserRecheck: options.browserRecheck ?? (async () => ''),
+    browserRecheckMs: options.browserRecheckMs,
     bridge: (_settings, resolve) => {
       bridge.resolve = resolve;
       return bridge;
@@ -357,6 +365,111 @@ describe('onecli-filtered provider', () => {
     expect(released).toEqual([{ kind: 'session-ended', reason: 'exit' }]);
     // The other session is untouched.
     expect(bridge.resolve('slug/ag-1/s2')).toBeDefined();
+  });
+
+  it('holds the browser identity beside the agent’s own, for the agent group, and drops both with the lease', async () => {
+    const browserIdentity = vi.fn(async () => BROWSER_AUTH);
+    const { provider, bridge } = harness({ browserIdentity });
+    const signal = new AbortController();
+    const lease = await provider.sessions.ensure(input('s1'), signal.signal);
+    expect(browserIdentity).toHaveBeenCalledWith({ identifier: 'ag-1', name: 'Robert' });
+    expect(bridge.resolve('slug/ag-1/s1')).toMatchObject({
+      upstreamProxyAuthorization: `Basic ${Buffer.from(`x:${TOKEN}`).toString('base64')}`,
+      upstreamBrowserProxyAuthorization: BROWSER_AUTH,
+    });
+    // Never in the container.
+    expect(JSON.stringify(lease.contribution)).not.toContain('browser-companion-token');
+    expect(JSON.stringify(lease.contribution)).not.toContain(BROWSER_AUTH);
+    await lease.release!({ kind: 'session-ended', reason: 'exit' });
+    expect(bridge.resolve('slug/ag-1/s1')).toBeUndefined();
+
+    const viaSignal = new AbortController();
+    await provider.sessions.ensure(input('s2'), viaSignal.signal);
+    expect(bridge.resolve('slug/ag-1/s2')?.upstreamBrowserProxyAuthorization).toBe(BROWSER_AUTH);
+    viaSignal.abort();
+    expect(bridge.resolve('slug/ag-1/s2')).toBeUndefined();
+  });
+
+  it('fails closed for browsers alone when the browser identity is not provably empty or cannot be had', async () => {
+    const error = vi.mocked(log.error);
+    error.mockClear();
+    const { provider, bridge, released } = harness({
+      browserIdentity: async () => {
+        throw new Error('OneCLI agent ag-1-browser has credentials attached (grants is not empty)');
+      },
+    });
+    await provider.sessions.ensure(input('s1'), new AbortController().signal);
+    const mapped = bridge.resolve('slug/ag-1/s1');
+    // The session runs as the agent; its browser requests have no identity, so the front refuses them.
+    expect(mapped?.upstreamProxyAuthorization).toBe(`Basic ${Buffer.from(`x:${TOKEN}`).toString('base64')}`);
+    expect(mapped?.upstreamBrowserProxyAuthorization).toBeUndefined();
+    expect(mapped && 'upstreamBrowserProxyAuthorization' in mapped).toBe(false);
+    expect(released).toEqual([]);
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining('no browser identity'),
+      expect.objectContaining({ reason: expect.stringContaining('grants is not empty') }),
+    );
+  });
+
+  it('re-checks live browser identities per agent group and drops them, fail closed, once one is not empty (M1)', async () => {
+    vi.useFakeTimers();
+    try {
+      const error = vi.mocked(log.error);
+      error.mockClear();
+      const answers: Record<string, string | Error> = { 'ag-1': '', 'ag-2': '' };
+      const browserRecheck = vi.fn(async ({ identifier }: { identifier: string }) => {
+        const answer = answers[identifier];
+        if (answer instanceof Error) throw answer;
+        return answer;
+      });
+      const { provider, bridge } = harness({ browserRecheck, browserRecheckMs: 1_000 });
+      const other = (session: string): GatewaySessionInput => ({
+        ...input(session),
+        key: { installSlug: 'slug', agentGroupId: 'ag-2', sessionId: session },
+        runtimeIdentity: `slug/ag-2/${session}`,
+      });
+      await provider.sessions.ensure(input('s1'), new AbortController().signal);
+      await provider.sessions.ensure(input('s2'), new AbortController().signal);
+      await provider.sessions.ensure(other('t1'), new AbortController().signal);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      // One check per agent group, not per session; still empty, so nothing changes.
+      expect(browserRecheck.mock.calls.map(([agent]) => agent.identifier).sort()).toEqual(['ag-1', 'ag-2']);
+      expect(bridge.resolve('slug/ag-1/s1')?.upstreamBrowserProxyAuthorization).toBe(BROWSER_AUTH);
+
+      answers['ag-1'] = 'OneCLI agent ag-1-browser has credentials attached (grants is not empty)';
+      await vi.advanceTimersByTimeAsync(1_000);
+      for (const session of ['s1', 's2']) {
+        const lease = bridge.resolve(`slug/ag-1/${session}`);
+        expect(lease?.upstreamBrowserProxyAuthorization).toBeUndefined();
+        // The agent's own identity stays.
+        expect(lease?.upstreamProxyAuthorization).toBeDefined();
+      }
+      expect(bridge.resolve('slug/ag-2/t1')?.upstreamBrowserProxyAuthorization).toBe(BROWSER_AUTH);
+      expect(error).toHaveBeenCalledWith(
+        expect.stringContaining('dropping the browser identity'),
+        expect.objectContaining({ agentGroupId: 'ag-1', reason: expect.stringContaining('grants') }),
+      );
+
+      // A check that cannot be made counts as not empty.
+      answers['ag-2'] = new Error('OneCLI /v1/vaults returned 500');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(bridge.resolve('slug/ag-2/t1')?.upstreamBrowserProxyAuthorization).toBeUndefined();
+
+      // Groups without a browser identity are not asked again.
+      browserRecheck.mockClear();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(browserRecheck).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never uses the agent’s own token as its browser identity', async () => {
+    const own = `Basic ${Buffer.from(`x:${TOKEN}`).toString('base64')}`;
+    const { provider, bridge } = harness({ browserIdentity: async () => own });
+    await provider.sessions.ensure(input('s1'), new AbortController().signal);
+    expect(bridge.resolve('slug/ag-1/s1')?.upstreamBrowserProxyAuthorization).toBeUndefined();
   });
 
   it('also revokes on the lease signal, and a newer lease for the same session is not removed by the old one', async () => {

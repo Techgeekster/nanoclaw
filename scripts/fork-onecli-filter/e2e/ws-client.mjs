@@ -6,6 +6,9 @@ import fs from 'node:fs';
 import { randomBytes } from 'node:crypto';
 
 const host = process.argv[2];
+// Optional: the request path, and one extra header line (e.g. an Origin, as a browser sends).
+const requestPath = process.argv[3] ?? '/socket';
+const extra = process.argv[4] ? `${process.argv[4]}\r\n` : '';
 const proxy = new URL(process.env.HTTPS_PROXY);
 const auth = Buffer.from(`${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`).toString(
   'base64',
@@ -25,7 +28,7 @@ raw.once('data', (reply) => {
     { socket: raw, servername: host, ca: fs.readFileSync(process.env.NODE_EXTRA_CA_CERTS) },
     () => {
       socket.write(
-        `GET /socket HTTP/1.1\r\nHost: ${host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\n\r\n`,
+        `GET ${requestPath} HTTP/1.1\r\nHost: ${host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\n${extra}\r\n`,
       );
     },
   );

@@ -39,6 +39,13 @@ export const IRON_PROXY_PREFLIGHT_METADATA = 'x-nanoclaw-tunnel-preflight';
  * socket: never in the agent's environment, and never in a file the front reads.
  */
 export const UPSTREAM_PROXY_AUTHORIZATION_METADATA = 'x-nanoclaw-upstream-proxy-authorization';
+/**
+ * Fork (FORK-README "Browser identity"): the same for the agent's browser
+ * identity, a second upstream identity that holds no credentials. Set beside
+ * the main one when the session has it; the front sends browser requests with
+ * it and refuses them when it is absent.
+ */
+export const UPSTREAM_BROWSER_PROXY_AUTHORIZATION_METADATA = 'x-nanoclaw-upstream-browser-proxy-authorization';
 
 const CONTINUE = 1;
 const REJECT = 2;
@@ -68,6 +75,8 @@ export interface IronApprovalIdentity {
    * proxy knows this agent by. Printable ASCII; opaque to the bridge.
    */
   upstreamProxyAuthorization?: string;
+  /** Egress-only mode: the same for the agent's credential-free browser identity, when it has one. */
+  upstreamBrowserProxyAuthorization?: string;
 }
 
 export interface IronApprovalBridgeSettings {
@@ -392,6 +401,7 @@ export class IronProxyApprovalBridge {
     // The credential is read when the decision lands, from the lease live then:
     // a session that ended while a card was open gets neither approval nor token.
     let upstream: string | undefined;
+    let upstreamBrowser: string | undefined;
     const decision = await new Promise<GatewayApprovalDecision>((resolve) => {
       let settled = false;
       const finish = (value: GatewayApprovalDecision) => {
@@ -402,6 +412,7 @@ export class IronProxyApprovalBridge {
         const active = this.resolveIdentity(runtimeIdentity);
         const same = active?.sessionId === identity.sessionId && active.agentGroupId === identity.agentGroupId;
         upstream = same ? active.upstreamProxyAuthorization : undefined;
+        upstreamBrowser = same ? active.upstreamBrowserProxyAuthorization : undefined;
         resolve(same ? value : 'deny');
       };
       const timer = setTimeout(() => finish('deny'), this.settings.timeoutMs);
@@ -417,6 +428,11 @@ export class IronProxyApprovalBridge {
       if (!validUpstreamAuthorization(upstream)) return rejection('No upstream credential for this session');
       const reply = new grpc.Metadata();
       reply.set(UPSTREAM_PROXY_AUTHORIZATION_METADATA, Buffer.from(upstream, 'latin1').toString('base64'));
+      if (validUpstreamAuthorization(upstreamBrowser) && upstreamBrowser !== upstream)
+        reply.set(
+          UPSTREAM_BROWSER_PROXY_AUTHORIZATION_METADATA,
+          Buffer.from(upstreamBrowser, 'latin1').toString('base64'),
+        );
       call.sendMetadata(reply);
     }
     return decision === 'approve'

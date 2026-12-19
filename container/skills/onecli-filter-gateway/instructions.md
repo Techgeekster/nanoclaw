@@ -13,5 +13,8 @@ a credential, still waits for a card (or is refused in a scheduled task). Only `
 with a host name work; plain `http://` and IP addresses are refused. Local
 servers (`localhost`, `127.0.0.1`) bypass the proxy. `agent-browser` signs in to
 the proxy by itself; a browser you launch yourself (Playwright, Puppeteer) needs
-the user name and password from `HTTPS_PROXY` in its proxy option. Run
+the user name and password from `HTTPS_PROXY` in its proxy option. Browser
+traffic (Chromium, Firefox) never gets credentials: OneCLI injects nothing into
+a page's requests, so a web app's own keys reach its server as the page sent
+them; call credentialed APIs with curl, Node or a CLI instead. Run
 `/onecli-filter-gateway` for the full flow.
