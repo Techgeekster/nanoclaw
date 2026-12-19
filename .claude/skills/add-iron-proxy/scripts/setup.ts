@@ -2,6 +2,7 @@ import { getProviderModelEndpoint } from '../../../../src/provider-contracts/ind
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
+import { isIP } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -182,12 +183,62 @@ export function centralInstallLabel(projectRoot = process.cwd()): string {
   return `nanoclaw-install=${getInstallSlug(projectRoot)}`;
 }
 
+/**
+ * Fork (Tia, 2026-12-18; FORK-README "Per-agent network permissions"): the
+ * ranges stock Iron refuses to dial. Iron's IRON_PROXY_UPSTREAM_DENY_CIDRS
+ * REPLACES its list (YAML `upstream_deny_cidrs` and built-in defaults alike),
+ * so the fallback repeats Iron's defaults (metadata addresses, loopback) and
+ * config.yaml's list, then adds the home LAN, CGNAT and IPv6 ULA ranges.
+ * 172.16.0.0/12 stays open: the Caddy LAN relay and Docker networks live there.
+ */
+export const DEFAULT_UPSTREAM_DENY_CIDRS = [
+  // Iron's dnsguard.DefaultDenyCIDRs at the pinned commit.
+  '169.254.169.254/32',
+  'fd00:ec2::254/128',
+  'fd20:ce::254/128',
+  '127.0.0.0/8',
+  '::1/128',
+  // ironProxyConfig's upstream_deny_cidrs.
+  '169.254.0.0/16',
+  'fe80::/10',
+  '0.0.0.0/32',
+  '::/128',
+  // Fork additions.
+  '10.0.0.0/8',
+  '192.168.0.0/16',
+  '100.64.0.0/10',
+  'fc00::/7',
+];
+
+/** `-e IRON_PROXY_UPSTREAM_DENY_CIDRS=...` from NANOCLAW_IRON_UPSTREAM_DENY_CIDRS, else the default list. */
+export function upstreamDenyCidrArgs(configured: string | undefined): string[] {
+  const cidrs =
+    configured === undefined || configured.trim() === ''
+      ? DEFAULT_UPSTREAM_DENY_CIDRS
+      : configured.split(',').map((entry) => entry.trim());
+  for (const cidr of cidrs) {
+    const match = /^([0-9a-f:.]+)\/(\d{1,3})$/i.exec(cidr);
+    const bits = match ? Number(match[2]) : -1;
+    const version = match ? isIP(match[1]) : 0;
+    if (!match || version === 0 || bits > (version === 4 ? 32 : 128))
+      throw new Error(`NANOCLAW_IRON_UPSTREAM_DENY_CIDRS: "${cidr}" is not a CIDR such as 10.0.0.0/8`);
+  }
+  return ['-e', `IRON_PROXY_UPSTREAM_DENY_CIDRS=${cidrs.join(',')}`];
+}
+
 async function startCentralProxy(projectRoot: string): Promise<void> {
   IMAGE = readProjectEnv(projectRoot).NANOCLAW_IRON_PROXY_IMAGE || IMAGE;
   const managed = !!readProjectEnv(projectRoot).NANOCLAW_IRON_CONTROL_URL;
   const paths = statePaths(projectRoot);
   const uid = process.getuid?.();
   const gid = process.getgid?.();
+  // Fork (Tia, 2026-12-18): LAN relay. Caddy gives LAN devices HTTPS names on its
+  // own network; the proxy joins that network and trusts the relay's root via
+  // SSL_CERT_DIR, which Go adds to the system bundle (SSL_CERT_FILE would replace it).
+  const relayEnv = readProjectEnv(projectRoot);
+  const relayNetwork = relayEnv.NANOCLAW_LAN_RELAY_NETWORK;
+  const relayCaDir = relayEnv.NANOCLAW_LAN_RELAY_CA_DIR;
+  const denyCidrArgs = upstreamDenyCidrArgs(relayEnv.NANOCLAW_IRON_UPSTREAM_DENY_CIDRS);
   try {
     await docker(['rm', '-f', paths.containerName]);
   } catch (error) {
@@ -232,6 +283,11 @@ async function startCentralProxy(projectRoot: string): Promise<void> {
     `${paths.identityKey}:/run/secrets/workload-identity-key:ro`,
     '-v',
     `${paths.approvalDir}:/run/nanoclaw-gateway:ro`,
+    ...(relayCaDir
+      ? ['-v', `${relayCaDir}:/etc/nanoclaw-lan-relay-ca:ro`, '-e', 'SSL_CERT_DIR=/etc/nanoclaw-lan-relay-ca']
+      : []),
+    // After --env-file, so it wins over anything proxy.env sets.
+    ...denyCidrArgs,
     ...(process.platform === 'darwin'
       ? [
           '-v',
@@ -244,6 +300,7 @@ async function startCentralProxy(projectRoot: string): Promise<void> {
     '-config',
     '/etc/iron-proxy/config.yaml',
   ]);
+  if (relayNetwork) await docker(['network', 'connect', relayNetwork, paths.containerName]);
 }
 
 export async function configureCredential(

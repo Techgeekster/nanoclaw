@@ -14,6 +14,7 @@ vi.mock('../log.js', () => ({
 
 import {
   IRON_PROXY_IDENTITY_METADATA,
+  IRON_PROXY_LISTING_METADATA,
   IRON_PROXY_PAYLOAD_METADATA,
   IronProxyApprovalBridge,
   type IronApprovalIdentity,
@@ -381,4 +382,50 @@ it('hands core the method exactly as the front received it', async () => {
   expect(decision.request.audit).toEqual({ method: 'GET', host: 'docs.example.test', path: '/write' });
   decision.resolve('deny');
   expect(await pending.result).toMatchObject({ action: 2 });
+});
+
+describe('per-agent permission metadata (fork)', () => {
+  async function audit(values: string[], url = '/guide'): Promise<Record<string, unknown> | undefined> {
+    const md = metadata();
+    for (const value of values) md.add(IRON_PROXY_LISTING_METADATA, value);
+    const pending = transformCall({ request: { method: 'GET', host: 'docs.example.test', url } }, md);
+    await vi.waitFor(() => expect(held.size).toBe(1));
+    const decision = [...held.values()][0];
+    decision.resolve('deny');
+    await pending.result;
+    return decision.request.audit;
+  }
+
+  it('marks an unlisted host only from the front attestation', async () => {
+    expect(await audit(['unlisted'])).toEqual({
+      method: 'GET',
+      host: 'docs.example.test',
+      path: '/guide',
+      unlisted: true,
+    });
+  });
+
+  it.each([[[]], [['listed']]])('treats %j as listed', async (values) => {
+    expect(await audit(values)).toEqual({ method: 'GET', host: 'docs.example.test', path: '/guide' });
+  });
+
+  it.each([[['unlisted', 'unlisted']], [['UNLISTED']], [['maybe']]])('rejects malformed listing %j', async (values) => {
+    const md = metadata();
+    for (const value of values) md.add(IRON_PROXY_LISTING_METADATA, value);
+    expect(await transform({ request: { method: 'GET', host: 'docs.example.test', url: '/guide' } }, md)).toMatchObject(
+      { action: 2 },
+    );
+    expect(held.size).toBe(0);
+  });
+
+  it.each(['/v1/%2e%2e/admin', '/v1%2Fadmin', '/v1//admin', '/v1/../admin', 'https://docs.example.test/a/..%2fb'])(
+    'flags an ambiguous raw path: %s',
+    async (url) => {
+      expect((await audit([], url))?.pathUnsafe).toBe(true);
+    },
+  );
+
+  it('does not flag a plain path', async () => {
+    expect((await audit([], 'https://docs.example.test/v1/messages'))?.pathUnsafe).toBeUndefined();
+  });
 });

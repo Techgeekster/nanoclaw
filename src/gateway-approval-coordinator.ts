@@ -1,4 +1,5 @@
 import { CardTooLongError } from './channels/ask-question.js';
+import { agentPermissionGate, ALWAYS_ALLOW_VALUE, recordAlwaysAllow } from './agent-permissions-gate.js'; // fork: per-agent network permissions
 import { gatewayApprovalPresentation } from './gateway-approval-presentation.js';
 import { permitsConfiguredGatewayRead, permitsUncredentialedGatewayRead } from './gateway-read-policy.js';
 import { getContainerConfig } from './db/container-configs.js';
@@ -404,7 +405,9 @@ async function processGatewayRequest(
       return armPending(existing.approval_id, requestKey, Math.min(savedDeadline, deadline), requestBinding(request));
     }
     if (createdAtMs < startedAt && !approvalSource?.durable) return unavailableDecision();
-    if (request.trigger === 'default' && request.destination && session) {
+    const permission = await agentPermissionGate(request, session, approvalSource?.credentialScope); // fork: FORK-README "Per-agent network permissions"
+    if (permission.decision) return current() ? permission.decision : unavailableDecision();
+    if (!permission.cardOnly && request.trigger === 'default' && request.destination && session) {
       if (permitsConfiguredGatewayRead(request.destination)) return current() ? 'approve' : unavailableDecision();
       const config = await getContainerConfig(request.agentGroupId);
       const providerName = resolveProviderName(session.agent_provider, config?.provider);
@@ -464,7 +467,7 @@ async function processGatewayRequest(
             questionId: approvalId,
             title: presentation.title,
             question: presentation.question,
-            options: OPTIONS,
+            options: permission.options ?? OPTIONS,
           }),
           undefined,
           target.messagingGroup.instance,
@@ -511,7 +514,7 @@ async function processGatewayRequest(
       status: 'pending' as const,
       title: presentation.title,
       question: presentation.question,
-      options_json: JSON.stringify(normalizeOptions(OPTIONS)),
+      options_json: JSON.stringify(normalizeOptions(permission.options ?? OPTIONS)),
       approver_user_id: target.userId,
     };
     if (approvalSource?.durable) {
@@ -581,13 +584,15 @@ export async function handleGatewayApprovalResponse(payload: ResponsePayload): P
       await expireApproval(approval.approval_id, 'no response');
       return 'ignored';
     }
-    const decision: GatewayApprovalDecision = payload.value === 'approve' ? 'approve' : 'deny';
+    const decision: GatewayApprovalDecision =
+      payload.value === 'approve' || payload.value === ALWAYS_ALLOW_VALUE ? 'approve' : 'deny';
     const claimed = await transitionPendingApprovalStatus(
       approval.approval_id,
       'pending',
       decision === 'approve' ? 'approved' : 'rejected',
     );
     if (!claimed) return 'ignored';
+    await recordAlwaysAllow(approval, payload.value); // fork: per-agent network permissions
     // The database claim owns the outcome; expiry must not override it while
     // card updates or gateway delivery are still in flight.
     if (state) {

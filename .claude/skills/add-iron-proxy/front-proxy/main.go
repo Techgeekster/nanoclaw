@@ -23,6 +23,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -66,6 +67,8 @@ type gateway struct {
 	// (the Codex CLI got unaudited 401s until the origin dropped it), so upgrades
 	// use connections that are never reused.
 	upgrades *http.Transport
+	// resolve looks up an unlisted host before it is put to NanoClaw (fork).
+	resolve func(ctx context.Context, host string) ([]netip.Addr, error)
 }
 
 func newGateway(cfg config, bridge pb.TransformServiceClient) (*gateway, error) {
@@ -116,7 +119,9 @@ func newGateway(cfg config, bridge pb.TransformServiceClient) (*gateway, error) 
 	transport := &http.Transport{Proxy: http.ProxyURL(backend), TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, ForceAttemptHTTP2: false, DisableCompression: true, ResponseHeaderTimeout: 5 * time.Minute, MaxIdleConns: 100, IdleConnTimeout: 90 * time.Second}
 	upgrades := transport.Clone()
 	upgrades.DisableKeepAlives = true
-	return &gateway{cfg: cfg, ca: ca, signer: signer, key: key, bridge: bridge, transport: transport, upgrades: upgrades}, nil
+	return &gateway{cfg: cfg, ca: ca, signer: signer, key: key, bridge: bridge, transport: transport, upgrades: upgrades, resolve: func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	}}, nil
 }
 
 func (g *gateway) identity(r *http.Request) (string, error) {
@@ -175,6 +180,56 @@ func authority(raw, scheme string) (string, error) {
 	return net.JoinHostPort(strings.ToLower(u.Hostname()), port), nil
 }
 
+// unlistedCandidate says whether a host that is not on the allowlist may still
+// be put to NanoClaw for a decision (fork: per-agent network permissions). The
+// local model host, IP literals and single-label names never are, and callers
+// also require HTTPS on port 443: those stay refused outright.
+func unlistedCandidate(host string) bool {
+	host = strings.ToLower(host)
+	return host != localModelHost && net.ParseIP(host) == nil && strings.Contains(host, ".")
+}
+
+// listing is front-produced gRPC metadata, never copied from the client's
+// request: "unlisted" lets NanoClaw hold such a host to the agent's own list,
+// research mode or a human card, and never to its automatic shortcuts.
+func listing(unlisted bool) string {
+	if unlisted {
+		return "unlisted"
+	}
+	return "listed"
+}
+
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+var thisNetwork = netip.MustParsePrefix("0.0.0.0/8")
+
+// nonPublic covers loopback, link-local, private (10/8, 172.16/12, 192.168/16,
+// fc00::/7), CGNAT, unspecified and multicast addresses.
+func nonPublic(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	return !addr.IsValid() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
+		addr.IsInterfaceLocalMulticast() || addr.IsMulticast() || addr.IsPrivate() || addr.IsUnspecified() ||
+		cgnat.Contains(addr) || thisNetwork.Contains(addr)
+}
+
+// publicOnly resolves an unlisted host and accepts it only when it resolves and
+// every address is public (fork). Listed hosts never come here: LAN relay names
+// resolve to Docker's 172.x addresses on purpose. Defense in depth only: the
+// backend resolves again at dial time, where Iron's deny list applies.
+func (g *gateway) publicOnly(ctx context.Context, host string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	addrs, err := g.resolve(ctx, host)
+	if err != nil || len(addrs) == 0 {
+		return false
+	}
+	for _, addr := range addrs {
+		if nonPublic(addr) {
+			return false
+		}
+	}
+	return true
+}
+
 func (g *gateway) allowed(host string) bool {
 	host = strings.ToLower(host)
 	// The local model host is reachable only by the plain-HTTP rule in forward,
@@ -226,10 +281,10 @@ func safeRequest(r *http.Request) *pb.HttpRequest {
 	return &pb.HttpRequest{Method: r.Method, Url: u.String(), Host: r.URL.Host}
 }
 
-func (g *gateway) approve(ctx context.Context, r *http.Request, identity string) (bool, error) {
+func (g *gateway) approve(ctx context.Context, r *http.Request, identity string, unlisted bool) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(g.cfg.TimeoutMS)*time.Millisecond)
 	defer cancel()
-	ctx = metadata.AppendToOutgoingContext(ctx, "x-iron-workload-identity", identity)
+	ctx = metadata.AppendToOutgoingContext(ctx, "x-iron-workload-identity", identity, "x-iron-host-listing", listing(unlisted))
 	if r.Method != "CONNECT" {
 		summary, err := g.summarize(ctx, r)
 		if err != nil {
@@ -337,7 +392,10 @@ func (g *gateway) forward(r *http.Request, identity, tunnel string) *http.Respon
 	if local && (r.URL.Port() == "" || r.URL.Port() == "80") {
 		return deny(r, 403)
 	}
-	if !local && !g.allowed(r.URL.Hostname()) {
+	// A host off the allowlist is no longer refused here: it goes to NanoClaw
+	// marked unlisted, and only an explicit approval lets it through.
+	unlisted := !local && !g.allowed(r.URL.Hostname())
+	if unlisted && (!unlistedCandidate(r.URL.Hostname()) || r.URL.Scheme != "https" || !strings.HasSuffix(target, ":443") || !g.publicOnly(r.Context(), r.URL.Hostname())) {
 		return deny(r, 403)
 	}
 	// Approval matches host:port only, so the local model exposes the OpenAI API
@@ -345,7 +403,7 @@ func (g *gateway) forward(r *http.Request, identity, tunnel string) *http.Respon
 	if local && !openAIRequest(r) {
 		return deny(r, 403)
 	}
-	if ok, err := g.approve(r.Context(), r, identity); err != nil || !ok {
+	if ok, err := g.approve(r.Context(), r, identity, unlisted); err != nil || !ok {
 		return deny(r, 403)
 	}
 	out := r.Clone(r.Context())
@@ -436,14 +494,15 @@ func (g *gateway) connect(w http.ResponseWriter, r *http.Request, identity strin
 		return
 	}
 	host, _, _ := net.SplitHostPort(target)
-	if !g.allowed(host) {
+	unlisted := !g.allowed(host)
+	if unlisted && (!unlistedCandidate(host) || !strings.HasSuffix(target, ":443") || !g.publicOnly(r.Context(), host)) {
 		http.Error(w, "Forbidden", 403)
 		return
 	}
 	check := r.Clone(r.Context())
 	check.URL = &url.URL{Scheme: "https", Host: r.Host}
 	check.Host = r.Host
-	if ok, err := g.approve(r.Context(), check, identity); err != nil || !ok {
+	if ok, err := g.approve(r.Context(), check, identity, unlisted); err != nil || !ok {
 		http.Error(w, "Forbidden", 403)
 		return
 	}

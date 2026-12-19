@@ -73,7 +73,7 @@ For depth, read `CLAUDE.md` (the project's developer guide), then `docs/architec
 |---|---|---|---|---|
 | **Ruby** | `groups/dm-with-tia` | Opus | main | The main assistant and **orchestrator**: Tia's DM, several project channels, the PawSavvy software project (planning, dispatching worker tasks, monitoring PRs), research and daily briefings. Has global `ncl` access. |
 | **Home Assistant Manager** | `groups/home-assistant-manager` | Sonnet | `ha` | Looks after the home's Home Assistant install, with nightly update checks and maintenance tasks |
-| **Robert** | `groups/robert` | Sonnet | `robert` | Email organizer for two mailboxes; replies when a message contains "organize", plus daily organize runs |
+| **Robert** | `groups/robert` | Sonnet | `robert` | Email organizer for two mailboxes; replies when a message contains "organize", plus daily organize runs. OneCLI grants trimmed 2026-12-18 to only the Anthropic key, both Gmail connections and Google Drive (*why:* Tia — an email agent shouldn't hold Fly/Supabase prod, GitHub, Vercel and the rest) |
 | **Pawsie** | `groups/pawsavvy` | Opus | `pawsie` | PawSavvy milestone orchestrator (created 2026-12-16, design doc https://claude.ai/artifact/QLFApRcyq1Ya8C18U5Rwwb): dispatches worker tasks, verifies and merges PRs into `dev`, promotes releases to staging. Its PawSavvy skills (`pr-verify`, `consolidation-audit`, `pawsavvy-workflows`, `worker-pr`, …) and build `templates/` are group-private copies it may edit itself, because Tia wants it to tune skills as it goes. Group `cli_scope` stays `group`. Wired to #paw-savvy-development (answers every message; Ruby is wired there too but answers only when @mentioned). OneCLI agent `Pawsie` (identifier = group id) has the `github-app` connection plus the `Supabase Api Development`, `Anthropic`, `Cursor` and `Cursor models` secrets (Tia, 2026-12-16); falls back to Cursor like Ruby. |
 | **Unifi Manager** | `groups/unifi-manager` | Sonnet | `unifi` | Home network (UniFi) helper, created 2026-12-18. In the provider fallback with Ruby and Pawsie (section 7). Has the rtk mount, hook and env entries (added 2026-12-18). Wired to #home-networking, where it answers every message; Ruby is wired there too but answers only when @mentioned (same pattern as #paw-savvy-development). |
 
@@ -286,6 +286,86 @@ These are the easiest things to lose. If you rebuild the install, recreate them.
 
 `~/.config/nanoclaw/secrets.env` (`chmod 600`) holds all five Discord bot tokens: `DISCORD_BOT_TOKEN` plus `DISCORD_BOT_TOKEN_HA`, `_ROBERT`, `_PAWSIE` and `_UNIFI`. The service loads it through a systemd drop-in, `~/.config/systemd/user/nanoclaw-v2-a69ebab7.service.d/override.conf`, which sets `Environment=NANOCLAW_SECRETS_FILE=%h/.config/nanoclaw/secrets.env` (switched from `EnvironmentFile=` on 2026-12-17). See the PR #7 entry in section 8. *Why:* to keep the token out of `.env`. The tokens were removed from `.env` on 2026-12-17; the application IDs, public keys and `DISCORD_INSTANCES` stay there. A new bot's token goes in the secrets file.
 
+### LAN relay (Caddy) for Unifi and Home Assistant (2026-12-18)
+
+A Caddy container, `nanoclaw-lan-relay`, gives LAN devices HTTPS names that the credential gateway can reach and verify:
+
+| Name | Goes to |
+|---|---|
+| `unifi.home.lan` | `https://192.168.0.1`, pinned to the device's own certificate |
+| `ha.home.lan` | `http://192.168.0.115:8123` |
+| `ha-bridge-read.home.lan` and `ha-bridge-admin.home.lan` | `ha-ws-bridge:8080`, with the Host header rewritten to the old names |
+
+*Why:* Tia wants local access. Unifi failed on OneCLI because its self-signed certificate names only `unifi.local`, not the IP. Iron also only reaches HTTPS on port 443.
+
+**Files:** everything is in `~/.local/share/nanoclaw-lan-relay/`:
+- `docker-compose.yml`: image pinned by digest.
+- `Caddyfile`.
+- `unifi-device.crt`: public.
+- `ca/`: the relay's public root certificate. Caddy's private CA key stays in the `caddy-data` volume.
+
+**Networks:** the relay sits on its own `nanoclaw-lan-relay` network and on `onecli_onecli`, with the names as network aliases. It must never join the egress network, because agents would then reach it directly and skip the gateway.
+
+**Home Assistant headers:** Caddy strips `X-Forwarded-*` for Home Assistant. Otherwise HA answers 400, since no `trusted_proxies` is set.
+
+**How each gateway handles the relay's certificate:**
+- **Iron trusts the relay root through `SSL_CERT_DIR`,** which Go adds to the public bundle. `SSL_CERT_FILE` would replace the bundle instead. `.env` has `NANOCLAW_LAN_RELAY_NETWORK` and `NANOCLAW_LAN_RELAY_CA_DIR`. A fork patch in `.claude/skills/add-iron-proxy/scripts/setup.ts` mounts the CA dir, sets `SSL_CERT_DIR` and connects the proxy to the relay network whenever setup recreates it. This takes effect at the next setup run.
+- **OneCLI 1.45 can't trust a custom CA.** It trusts only the public roots built into the program (reqwest `rustls-tls` / webpki-roots), so it ignores `SSL_CERT_*`. This is also why Unifi never worked on OneCLI.
+  - `~/.onecli/docker-compose.override.yml` sets `GATEWAY_SKIP_VERIFY_HOSTS` to the four relay names only.
+  - The unchecked hop stays inside the private `onecli_onecli` network. Caddy's hop to the UDM stays pinned to the device's certificate.
+  - Applied 2026-12-18 by recreating the container with `docker compose up -d onecli` in `~/.onecli`.
+- **OneCLI secret moved:** the "Unifi API" secret's host is now `unifi.home.lan` (was `192.168.0.1`). Unifi Manager confirmed `GET /proxy/network/integration/v1/sites` returns 200 and updated its memory.
+- **HA secrets stay on their old hosts while on OneCLI.** They move to the relay names at the Iron switch.
+
+**Iron setup note:** the add-iron-proxy setup writes `NANOCLAW_EGRESS_LOCKDOWN=true`. It was set back to `false` on 2026-12-18 because the install still runs on OneCLI, and a skill refresh sets it to true again.
+
+### OneCLI secrets copied into Iron (2026-12-18)
+
+`scripts/fork-onecli-to-iron.ts` copied 14 generic OneCLI secrets into Iron Control as inject-mode static secrets. Tia reviewed the script and ran it herself.
+- Each secret's stable ID is `onecli-<onecli id>`. The secrets are labeled `nanoclaw.fork/source=onecli` and granted to this install's principal.
+- The script decrypts in memory, prints names only, and is safe to re-run. `--plan` and `--probe` touch no real value.
+
+**Kept out of Iron (Tia's decision):**
+- Fly prod ×2 and the general Fly API token ×2. Iron holds one credential per host for the whole install, and prod should stay with CI or Tia. Agents get Fly dev only.
+- Anthropic and Codex. They reconnect through Iron's provider login.
+
+**OAuth connections** (Gmail ×2, Drive, Docs, GitHub App, Vercel, Resend) are not copied.
+
+**HA secrets** moved to the relay names.
+
+OneCLI still holds every secret for rollback.
+
+### Test-env forwarder for egress lockdown (2026-12-18)
+
+`nanoclaw-testenv-forwarder` is an `alpine/socat` container, pinned by digest. It runs read-only, with no capabilities, as user nobody. Its compose file is in `~/.local/share/nanoclaw-testenv-forwarder/`.
+
+- It sits on the internal egress network `nanoclaw-egress-a69ebab7`, which was created ahead of time with `--internal`. The host accepts an existing internal network.
+- On that network it takes the alias `host.docker.internal` and forwards **only** ports 55200–55229 (the `ncl test-envs` range) to the host.
+
+*Why:* under egress lockdown (Iron), agents can reach nothing but the gateway, so `ncl test-envs` stacks (HTTP and plain Postgres) would break. Iron uses the name `iron-proxy`, so `host.docker.internal` is free. The test-env module, `NO_PROXY` and PawSavvy's notes need no change. If the name ever clashes, set `NANOCLAW_TESTENV_HOST_ALIAS` instead.
+
+*Verified:* from the egress network, a test-env port answers, while the internet and other host ports stay blocked. It's idle until lockdown is on.
+
+### Egress inventory for the Iron allowlist (2026-12-18, temporary)
+
+`~/.local/share/nanoclaw-egress-inventory/collect.py` reads the OneCLI gateway log and records which agent reached which host. The results go to `hosts.json` as counts with first and last seen.
+
+- It stores host names only. It never stores URLs, paths, queries or headers.
+- It runs from the systemd user timer `nanoclaw-egress-inventory.timer` (hourly; files in `~/.config/systemd/user/`).
+
+*Why:* each agent's Iron allowlist (Tia chose per-agent lists, with approval cards for unlisted sites) is seeded from about a week of real traffic. Disable the timer and remove its files after the Iron switch.
+
+### Per-agent network permissions file (2026-12-18)
+
+`data/agent-permissions.json` (mode 600, not in git) holds each agent's site rules, its `unlisted` mode and any research-mode grants. It is edited with `ncl permissions` or the "Always allow for this agent" card button, never by hand while the host runs. The code is in section 8 ("Per-agent network permissions").
+- **Seed:** `pnpm exec tsx scripts/fork-seed-agent-permissions.ts` prints a starting file from the agent groups in the DB (`--inventory` also lists the egress inventory's hosts per agent on stderr). `--write` creates the file and refuses to replace one. Robert gets `unlisted: never` and allow rules for Gmail, Drive (`www.googleapis.com`), `oauth2.googleapis.com`, `accounts.google.com` and `api.anthropic.com`; everyone else gets `unlisted: ask` and no rules until Tia reviews the inventory.
+- **Not written yet** (2026-12-18): the file does not exist until Tia runs the seed with `--write`. With no file, listed hosts behave as before and unlisted hosts ask.
+- **A broken file** is never overwritten; while it is broken every request asks (scheduled tasks are denied unlisted sites). Fix it by hand or move it away.
+- **Takes effect** only once the rebuilt Iron front is running (re-run add-iron-proxy setup). Until then the old front still refuses unlisted hosts with 403. The same setup run starts applying the wider Iron dial deny list (section 8; optional `.env` override `NANOCLAW_IRON_UPSTREAM_DENY_CIDRS`, not set today).
+
+*Why:* Iron has one principal for the whole install, so per-agent control has to live in NanoClaw. Tia chose per-agent lists, approval cards for unlisted sites, and research mode.
+
+
 ### Other runtime state
 - **Task models:** each task's model is stored on the task in the central DB.
 - **Container configs** (model, MCP servers, mounts, packages per agent) are in the central DB.
@@ -321,6 +401,18 @@ Each entry gives the commit(s) and the reason. Run `git log upstream/main..main`
 - **Agents can request their own model or provider change** with admin approval (`afc9e05a`), the same flow as `install_packages`.
 - **Provider fallback** (`src/provider-fallback*.ts`, `container/agent-runner/src/provider-fallback.ts`, `config/model-tiers.json`): Claude → Codex → Cursor when a provider is out of usage, with switch notices, a reply tag and automatic return (section 7). *Why:* Ruby kept stopping when the Claude window ran out.
 - **Model tiers** (`light|standard|heavy|premium`) for `ncl tasks --model`, resolved per provider; the Fable approval hold also covers `premium`.
+- **Per-agent network permissions** (2026-12-18; `src/agent-permissions.ts` store and matcher, `src/agent-permissions-gate.ts` coordinator hook, `src/cli/resources/permissions.ts` for `ncl permissions`, `scripts/fork-seed-agent-permissions.ts`; tests next to each). Runtime file in section 7. Core footprint: about 8 changed lines in `src/gateway-approval-coordinator.ts`, the key ones marked `fork:` (import, one gate call before the auto-approve shortcuts, card options, and "Always allow" in the response handler). How it decides, for each gateway network request:
+  1. A model host of the session's provider: unchanged (approved).
+  2. Research mode for that session (`ncl permissions research grant --session <id> --hours N --topic …`, default 4 h, max 8 h): GET/HEAD without a body to any public name passes without a card; a host where Iron could attach a credential is denied outright (a failed lookup counts as credentialed); writes to unlisted hosts are denied; a `never` rule still denies; local names (`.lan`, `.local`, `.internal`, …) still go through the rules.
+  3. The agent's most specific rule (exact host over `*.domain`, longer path prefix, a method list over `*`, then never > ask > allow): allow approves, never denies, ask always shows a card. Path rules never match an ambiguous path (`..`, `%2e`, `%2f`, `//`, `\`); the request then asks.
+  4. No rule: an unlisted host follows the agent's `unlisted` mode (ask → card, never → deny); scheduled-task sessions treat unlisted as never. A listed host keeps the old behavior.
+  Unlisted hosts never get the coordinator's shortcuts (`NANOCLAW_GATEWAY_READ_ONLY_HOSTS`, `NANOCLAW_GATEWAY_UNCREDENTIALED_READS`). Cards from this policy offer **Allow once / Always allow for this agent / Deny**; "Always allow" approves and adds an allow rule for that host (GET+HEAD for reads, otherwise the request's method, no path). Unanswered still means denied.
+  - `ncl permissions` (`list`, `set`, `remove`, `unlisted`, `research grant|revoke|list`) is not a group-scope resource, so only the host and global agents (Ruby) can use it. From an agent, `set`, `remove`, `unlisted` and `research grant` wait for admin approval; reads and `research revoke` (it only narrows) are open. *Why:* no agent may grant itself rules or research mode without Tia.
+  - **Iron front change** (`.claude/skills/add-iron-proxy/front-proxy/main.go`, test `unlisted_test.go`): a host off the global allowlist is no longer refused at the front. If it is a dotted name on HTTPS port 443 (not an IP, not `host.docker.internal`) and the front can resolve it to public addresses only, it goes to NanoClaw's approval like any other request, with front-produced gRPC metadata `x-iron-host-listing: unlisted` (every request now carries `listed` or `unlisted`; clients cannot set it). The approval bridge (`src/gateway-providers/iron-proxy-approval.ts`, same file in the skill's `payload/`) turns that into `audit.unlisted`, rejects malformed values, treats a missing value as listed (an older front never forwards unlisted hosts), and flags an ambiguous raw path as `audit.pathUnsafe`. An approved unlisted request goes to stock Iron like any other: Iron Control's sync sends no top-level `rules`, so stock Iron runs no allowlist of its own (only its loopback/link-local dial deny list). The change rebuilds the Iron image at the next add-iron-proxy setup (the front's files are hashed into the image tag).
+  - **Unlisted private-address check** (same files): before an unlisted host goes to approval, the front resolves it and refuses it (403) if the lookup fails or any address is loopback, link-local, private (10/8, 172.16/12, 192.168/16), CGNAT 100.64/10, ULA fc00::/7, unspecified or multicast. Listed hosts are never checked, because the LAN relay names resolve to Docker's 172.x on purpose. *Why:* research mode and cards must never become a way into the home network. It is defense in depth: the backend resolves again at dial time, which the deny list below covers.
+  - **Iron dial deny list** (fork patch in `.claude/skills/add-iron-proxy/scripts/setup.ts`, `upstreamDenyCidrArgs`, test `upstream-deny-cidrs.test.ts`): setup starts the proxy with `-e IRON_PROXY_UPSTREAM_DENY_CIDRS=…`, from `NANOCLAW_IRON_UPSTREAM_DENY_CIDRS` in `.env` if set (each entry must be a CIDR, or setup fails), otherwise Iron's own defaults (`169.254.169.254/32`, `fd00:ec2::254/128`, `fd20:ce::254/128`, `127.0.0.0/8`, `::1/128`), the `config.yaml` list (`169.254.0.0/16`, `fe80::/10`, `0.0.0.0/32`, `::/128`) and `10.0.0.0/8`, `192.168.0.0/16`, `100.64.0.0/10`, `fc00::/7`. Iron's env value **replaces** its list (the YAML value and the built-in defaults alike; `internal/config/env.go` sets `UpstreamDenyCIDRs.Set`), so the default repeats every earlier entry and nothing gets weaker. `172.16.0.0/12` is left open on purpose: the Caddy LAN relay and the Docker networks live there, and LAN devices are reached only through the relay names. The `-e` comes after `--env-file`, so it also wins over `proxy.env`. Takes effect the next time setup recreates the proxy. A local model on `host.docker.internal` (Docker Desktop puts it at 192.168.65.x) would be blocked by this list; none is configured today, and `NANOCLAW_IRON_UPSTREAM_DENY_CIDRS` is the override.
+  - Agent instructions: `container/skills/iron-proxy-gateway/instructions.md` (and the payload copy) gained one paragraph on site lists, cards and research mode.
+  *Why:* Iron has one principal for the whole install, so it cannot tell agents apart; Tia decided per-agent lists, cards instead of 403 for unlisted sites, a three-choice card, and research mode (2026-12-18). Upstream edits to `processGatewayRequest` or `handleGatewayApprovalResponse` must keep the gate call ahead of the shortcuts.
 
 ### Reliability
 - **Longer idle limit for chat-thread sessions**: 2 hours instead of 30 minutes (`1dafc0af`, lowered from 24 h in `7e76edb7`), adjustable with `NANOCLAW_THREAD_IDLE_CEILING_MS` (60 s to 24 h). *Why:* sessions waiting on CI, a PR or a human were being killed at 30 minutes, but 24 hours let finished or abandoned sub-agent threads hold containers for a day. A killed thread restarts on its next message.

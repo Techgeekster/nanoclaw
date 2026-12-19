@@ -14,6 +14,12 @@ import type { GatewayApprovalDecision, GatewayApprovalRequest } from './gateway-
 export const IRON_PROXY_IDENTITY_METADATA = 'x-iron-workload-identity';
 /** Set by the trusted front: "none" means no body and no protocol upgrade. */
 export const IRON_PROXY_PAYLOAD_METADATA = 'x-iron-request-payload';
+/**
+ * Fork (FORK-README "Per-agent network permissions"): set by the trusted front
+ * to "unlisted" when the host is not on its allowlist, "listed" otherwise. An
+ * older front never forwards an unlisted host, so absence means listed.
+ */
+export const IRON_PROXY_LISTING_METADATA = 'x-iron-host-listing';
 
 const CONTINUE = 1;
 const REJECT = 2;
@@ -70,7 +76,7 @@ function metadataIdentity(metadata: grpc.Metadata): string | undefined {
 function safeRequest(
   request: TransformRequest | undefined,
   plaintextOrigins: readonly string[],
-): { method: string; rawMethod: string; host: string; path: string } | undefined {
+): { method: string; rawMethod: string; host: string; path: string; pathUnsafe: boolean } | undefined {
   const rawMethod = request?.method ?? '';
   const method = rawMethod.toUpperCase();
   if (!/^[A-Z]{1,16}$/.test(method)) return undefined;
@@ -83,10 +89,20 @@ function safeRequest(
     const url = new URL(request?.url || '/', base);
     if (url.origin !== base.origin || url.username || url.password || base.username || base.password) return undefined;
     const requestPath = markedCut(url.pathname, 240) || '/';
-    return { method, rawMethod, host, path: requestPath };
+    // The URL parser resolves dot segments; path rules judge what was sent.
+    const rawPath = (request?.url || '/').replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, '').split(/[?#]/)[0];
+    const pathUnsafe = /\.\.|%2e|%2f|%5c|\/\/|\\/i.test(rawPath);
+    return { method, rawMethod, host, path: requestPath, pathUnsafe };
   } catch {
     return undefined;
   }
+}
+
+/** Exactly one "listed" or "unlisted", or none at all (an older front: listed). Anything else is malformed. */
+function hostListing(metadata: grpc.Metadata): 'listed' | 'unlisted' | undefined {
+  const values = metadata.get(IRON_PROXY_LISTING_METADATA);
+  if (values.length === 0) return 'listed';
+  return values.length === 1 && (values[0] === 'listed' || values[0] === 'unlisted') ? values[0] : undefined;
 }
 
 /** Anything but one exact "none" counts as a payload, so an older front keeps every card. */
@@ -245,6 +261,8 @@ export class IronProxyApprovalBridge {
     // Iron uses a synthetic CONNECT before MITM. The inner HTTP request is the
     // only approval point; Iron itself closes non-HTTP/TLS tunnel payloads.
     if (request.method === 'CONNECT') return { action: CONTINUE };
+    const listing = hostListing(call.metadata);
+    if (!listing) return rejection('Invalid host listing');
     if (this.#pending.size >= this.settings.maxPending) return rejection('Approval queue is full');
 
     const id = `iron-${randomBytes(10).toString('hex')}`;
@@ -270,7 +288,14 @@ export class IronProxyApprovalBridge {
       },
       title: 'Network credentials request',
       question: `*Agent:* ${safeDisplay(identity.groupName.slice(0, 120))}\n*Request:* ${safeDisplay(`${request.method} ${request.host}${request.path}`)}`,
-      audit: { method: request.method, host: request.host, path: request.path },
+      audit: {
+        method: request.method,
+        host: request.host,
+        path: request.path,
+        // Read by the per-agent permission gate; only this bridge sets them.
+        ...(request.pathUnsafe ? { pathUnsafe: true } : {}),
+        ...(listing === 'unlisted' ? { unlisted: true } : {}),
+      },
     };
 
     // This metadata is produced by the trusted proxy, never accepted from HTTP

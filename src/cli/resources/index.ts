@@ -17,3 +17,4 @@ import './sessions.js';
 import './tasks.js';
 import './templates.js';
 import './claude-credits.js'; // fork: provider fallback credits
+import './permissions.js'; // fork: per-agent network permissions
