@@ -10,6 +10,9 @@
 #     CLONE_IDLE_DAYS, with no uncommitted changes, no stash, and no commits
 #     that exist only in that clone. Anything it cannot verify is skipped.
 #   - Docker build cache older than a week, and dangling images.
+#   - Old unused Docker images: no container (running or stopped) uses them,
+#     created more than IMAGE_KEEP_DAYS ago (default 7). Never the agent images
+#     (nanoclaw-agent-v2-*) or the test-env Supabase images (re-pulled anyway).
 # Then trims the Linux disk so a later compaction can return the space to C:.
 # It never compacts (that needs `wsl --shutdown`); it warns when one is due.
 #
@@ -139,6 +142,26 @@ if timeout 30 docker info >/dev/null 2>&1; then
   else
     docker_note="would prune build cache older than 7 days and dangling images"
   fi
+  # Old unused images (fork, 2026-12-19: Tia asked that old images be pruned).
+  IMAGE_KEEP_DAYS=${IMAGE_KEEP_DAYS:-7}
+  # The image ID each container (running or stopped) was created from; a tag can go stale.
+  in_use=$(docker ps -aq 2>/dev/null | xargs -r docker inspect -f '{{.Image}}' 2>/dev/null | sort -u)
+  img_cutoff=$(( $(date +%s) - IMAGE_KEEP_DAYS * 86400 ))
+  old_images=()
+  while IFS=$'\t' read -r id repo tag; do
+    case "$repo" in nanoclaw-agent-v2-*|public.ecr.aws/supabase/*) continue ;; esac
+    full=$(docker image inspect -f '{{.Id}} {{.Created}} {{.Size}}' "$id" 2>/dev/null) || continue
+    set -- $full
+    grep -qx "$1" <<<"$in_use" && continue
+    created=$(date -d "$2" +%s 2>/dev/null) || continue
+    [ "$created" -gt "$img_cutoff" ] && continue
+    mb=$(( $3 / 1048576 ))
+    label="image ${repo}:${tag} (${mb} MB)"
+    if [ "$DRY_RUN" = 0 ]; then
+      docker image rm "$id" >/dev/null 2>&1 || docker image rm "${repo}:${tag}" >/dev/null 2>&1 || { skipped+=("$label: remove failed"); continue; }
+    fi
+    removed+=("$label"); old_images+=("$label")
+  done < <(docker image ls --format '{{.ID}}\t{{.Repository}}\t{{.Tag}}' | sort -u)
 else
   warnings+=("Docker did not answer, so its cache was not pruned. Check Docker Desktop.")
 fi
