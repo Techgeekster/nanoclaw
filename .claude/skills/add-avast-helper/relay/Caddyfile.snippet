@@ -1,0 +1,6 @@
+# Avast helper on PicklePad (2026-12-19): report-only ashCmd scans for Unifi Manager.
+# The helper listens on a Unix socket in a folder the relay mounts; no TCP port anywhere.
+avast.home.lan {
+	tls internal
+	reverse_proxy unix//run/avast-helper/avast.sock
+}

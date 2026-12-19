@@ -1,0 +1,17 @@
+[Unit]
+Description=NanoClaw Avast helper: report-only ashCmd scans for Unifi Manager (fork: add-avast-helper skill)
+
+[Service]
+Type=simple
+Environment=HOME=/home/tiaai
+# Report-only scanner API on a Unix socket; the nanoclaw-lan-relay Caddy mounts its folder read-only.
+# Runs an installed copy (go-live step 2), never the live checkout's file.
+ExecStart=/usr/bin/python3 -I /home/tiaai/.local/share/nanoclaw-avast-helper/avast_helper.py --socket /home/tiaai/.local/share/nanoclaw-avast-helper/run/avast.sock --config /home/tiaai/.config/nanoclaw/avast-helper.json --state /home/tiaai/.local/state/nanoclaw-avast-helper/last.json
+Restart=on-failure
+RestartSec=10
+Nice=10
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target
