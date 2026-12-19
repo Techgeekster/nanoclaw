@@ -1,4 +1,6 @@
-// NanoClaw's approval boundary. Iron remains an unmodified credential injector.
+// NanoClaw's approval boundary. The credential injector behind it is unmodified:
+// stock Iron on loopback, or (fork, "upstream" in the configuration) a OneCLI
+// gateway reached over a network the agents are not on.
 package main
 
 import (
@@ -29,7 +31,10 @@ import (
 	"os/exec"
 	"os/signal"
 	"path"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -41,18 +46,43 @@ import (
 )
 
 type config struct {
-	Listen         string   `json:"listen"`
-	Backend        string   `json:"backend"`
-	CACert         string   `json:"ca_cert"`
-	CAKey          string   `json:"ca_key"`
-	IdentityKey    string   `json:"identity_key"`
-	AllowedHosts   []string `json:"allowed_hosts"`
+	Listen       string   `json:"listen"`
+	Backend      string   `json:"backend"`
+	CACert       string   `json:"ca_cert"`
+	CAKey        string   `json:"ca_key"`
+	IdentityKey  string   `json:"identity_key"`
+	AllowedHosts []string `json:"allowed_hosts"`
+	// Fork: exact names (host, or host:port) exempt from the private-address
+	// check, for the LAN relay's names. No wildcards. An entry without a port
+	// covers 443 alone; any other port must be written out.
+	LocalHosts     []string `json:"local_hosts"`
 	ApprovalTarget string   `json:"approval_target"`
 	ApprovalCert   string   `json:"approval_cert"`
 	ApprovalKey    string   `json:"approval_key"`
 	SummaryCommand string   `json:"summary_command"`
 	TimeoutMS      int      `json:"timeout_ms"`
+	// Fork: forward to another credential proxy over the network instead of
+	// stock Iron on loopback. Exclusive with Backend; Iron is then never started.
+	Upstream *upstreamConfig `json:"upstream"`
 }
+
+// upstreamConfig names the upstream credential proxy (OneCLI's gateway). It
+// holds no credential: NanoClaw returns each agent's upstream Proxy-Authorization
+// with the approval of one request (upstreamAuthHeader), so nothing the agent
+// sends, and nothing on disk here, selects the upstream identity.
+type upstreamConfig struct {
+	// http://host:port, no credentials. Must be unreachable from agent networks:
+	// OneCLI 1.45 serves a request with no token as a raw, uninspected tunnel.
+	Proxy string `json:"proxy"`
+	// PEM bundle of the upstream proxy's own MITM CA: the only trust for upstream
+	// TLS. Neither the system roots nor the front's CA are trusted upstream.
+	CACert string `json:"ca_cert"`
+}
+
+// upstreamAuthHeader is gRPC response metadata set by NanoClaw's bridge on an
+// approved request: base64 of the exact Proxy-Authorization value to present
+// upstream for this agent. Opaque here, so any token format or scheme works.
+const upstreamAuthHeader = "x-nanoclaw-upstream-proxy-authorization"
 
 type gateway struct {
 	cfg       config
@@ -69,6 +99,126 @@ type gateway struct {
 	upgrades *http.Transport
 	// resolve looks up an unlisted host before it is put to NanoClaw (fork).
 	resolve func(ctx context.Context, host string) ([]netip.Addr, error)
+	// pools is set instead of transport and upgrades in upstream mode (fork).
+	pools *upstreamPools
+	// local holds the normalized host:port entries of LocalHosts (fork).
+	local map[string]bool
+}
+
+// localHostEntry matches one local_hosts entry: a lower-case DNS name of at
+// least two labels, optionally with a port. No wildcard, IP literal or path.
+var localHostEntry = regexp.MustCompile(`^((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?::([0-9]{1,5}))?$`)
+
+// localHosts normalizes local_hosts to host:port keys, refusing any entry that
+// is not an exact name: a wildcard would exempt a whole zone from the
+// private-address check.
+func localHosts(entries []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	for _, raw := range entries {
+		entry := strings.ToLower(strings.TrimSpace(raw))
+		match := localHostEntry.FindStringSubmatch(entry)
+		if match == nil || net.ParseIP(match[1]) != nil {
+			return nil, fmt.Errorf("invalid local host %q: use an exact name, optionally with a port", raw)
+		}
+		port := match[2]
+		if port == "" {
+			port = "443"
+		}
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return nil, fmt.Errorf("invalid local host %q: port out of range", raw)
+		}
+		out[net.JoinHostPort(match[1], port)] = true
+	}
+	return out, nil
+}
+
+// upstreamPools keeps one pair of transports per upstream credential. The
+// upstream proxy knows an agent only by the Proxy-Authorization on CONNECT, so a
+// pooled tunnel opened for one agent must never carry another agent's request:
+// connections are shared only between requests that present the same credential.
+type upstreamPools struct {
+	mu      sync.Mutex
+	entries map[[sha256.Size]byte]*upstreamPool
+	build   func(proxyAuthorization string) *upstreamPool
+}
+
+type upstreamPool struct {
+	transport, upgrades *http.Transport
+	used                time.Time
+}
+
+const (
+	upstreamPoolIdle = 10 * time.Minute
+	upstreamPoolMax  = 256
+)
+
+// validUpstreamAuth accepts one printable-ASCII header value of bounded size.
+func validUpstreamAuth(value string) bool {
+	if value == "" || len(value) > 4096 {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < 0x20 || value[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *upstreamPools) get(proxyAuthorization string) (*upstreamPool, error) {
+	if !validUpstreamAuth(proxyAuthorization) {
+		return nil, errors.New("no upstream credential for this agent")
+	}
+	key := sha256.Sum256([]byte(proxyAuthorization))
+	now := time.Now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	entry := p.entries[key]
+	if entry == nil {
+		entry = p.build(proxyAuthorization)
+		p.entries[key] = entry
+	}
+	entry.used = now
+	for other, candidate := range p.entries {
+		if other != key && (now.Sub(candidate.used) > upstreamPoolIdle || len(p.entries) > upstreamPoolMax) {
+			candidate.close()
+			delete(p.entries, other)
+		}
+	}
+	return entry, nil
+}
+
+func (p *upstreamPool) close() {
+	p.transport.CloseIdleConnections()
+	p.upgrades.CloseIdleConnections()
+}
+
+func (p *upstreamPools) closeIdle() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, entry := range p.entries {
+		entry.close()
+	}
+}
+
+// closeIdle closes pooled upstream connections in either mode.
+func (g *gateway) closeIdle() {
+	if g.pools != nil {
+		g.pools.closeIdle()
+		return
+	}
+	g.transport.CloseIdleConnections()
+	g.upgrades.CloseIdleConnections()
+}
+
+// upstreamProxy validates the upstream proxy address: plain HTTP to a named
+// host and port, with no credentials, path or query of its own.
+func upstreamProxy(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || u.Hostname() == "" || u.Port() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return nil, errors.New("upstream proxy must be http://host:port without credentials")
+	}
+	return u, nil
 }
 
 func newGateway(cfg config, bridge pb.TransformServiceClient) (*gateway, error) {
@@ -91,6 +241,50 @@ func newGateway(cfg config, bridge pb.TransformServiceClient) (*gateway, error) 
 	if err != nil {
 		return nil, err
 	}
+	if cfg.TimeoutMS <= 0 || cfg.TimeoutMS > 300000 {
+		return nil, errors.New("invalid approval timeout")
+	}
+	local, err := localHosts(cfg.LocalHosts)
+	if err != nil {
+		return nil, err
+	}
+	roots, err := x509.SystemCertPool()
+	if err != nil {
+		roots = x509.NewCertPool()
+	}
+	resolve := func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	}
+	if cfg.Upstream != nil {
+		if cfg.Backend != "" {
+			return nil, errors.New("backend and upstream are exclusive")
+		}
+		proxy, err := upstreamProxy(cfg.Upstream.Proxy)
+		if err != nil {
+			return nil, err
+		}
+		upstreamCA, err := os.ReadFile(cfg.Upstream.CACert)
+		if err != nil {
+			return nil, err
+		}
+		// Only the upstream proxy's CA, not the system roots: OneCLI intercepts
+		// every request that carries an agent token, so each upstream certificate
+		// is signed by its CA. A raw, tokenless tunnel would show the origin's
+		// public certificate instead, and fails here.
+		roots = x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(upstreamCA) {
+			return nil, errors.New("invalid upstream CA")
+		}
+		pools := &upstreamPools{entries: map[[sha256.Size]byte]*upstreamPool{}, build: func(proxyAuthorization string) *upstreamPool {
+			// The credential rides only on CONNECT to the upstream proxy, never
+			// on a request: forward refuses plain HTTP in this mode.
+			transport := &http.Transport{Proxy: http.ProxyURL(proxy), ProxyConnectHeader: http.Header{"Proxy-Authorization": []string{proxyAuthorization}}, TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, ForceAttemptHTTP2: false, DisableCompression: true, ResponseHeaderTimeout: 5 * time.Minute, MaxIdleConns: 32, IdleConnTimeout: 90 * time.Second}
+			upgrades := transport.Clone()
+			upgrades.DisableKeepAlives = true
+			return &upstreamPool{transport: transport, upgrades: upgrades}
+		}}
+		return &gateway{cfg: cfg, ca: ca, signer: signer, key: key, bridge: bridge, pools: pools, resolve: resolve, local: local}, nil
+	}
 	backend, err := url.Parse(cfg.Backend)
 	if err != nil {
 		return nil, err
@@ -99,10 +293,6 @@ func newGateway(cfg config, bridge pb.TransformServiceClient) (*gateway, error) 
 	if backend.Scheme != "http" || backend.Hostname() != "127.0.0.1" || backend.Port() == "" {
 		return nil, errors.New("backend must be a loopback HTTP proxy")
 	}
-	roots, err := x509.SystemCertPool()
-	if err != nil {
-		roots = x509.NewCertPool()
-	}
 	certPEM, err := os.ReadFile(cfg.CACert)
 	if err != nil {
 		return nil, err
@@ -110,18 +300,13 @@ func newGateway(cfg config, bridge pb.TransformServiceClient) (*gateway, error) 
 	if !roots.AppendCertsFromPEM(certPEM) {
 		return nil, errors.New("invalid CA")
 	}
-	if cfg.TimeoutMS <= 0 || cfg.TimeoutMS > 300000 {
-		return nil, errors.New("invalid approval timeout")
-	}
 	// DisableCompression: the front never negotiates gzip on the client's behalf.
 	// Go's transparent decompression would strip Content-Length, and the tunnel
 	// then writes a body no client can delimit (the Codex CLI's reqwest hung there).
 	transport := &http.Transport{Proxy: http.ProxyURL(backend), TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, ForceAttemptHTTP2: false, DisableCompression: true, ResponseHeaderTimeout: 5 * time.Minute, MaxIdleConns: 100, IdleConnTimeout: 90 * time.Second}
 	upgrades := transport.Clone()
 	upgrades.DisableKeepAlives = true
-	return &gateway{cfg: cfg, ca: ca, signer: signer, key: key, bridge: bridge, transport: transport, upgrades: upgrades, resolve: func(ctx context.Context, host string) ([]netip.Addr, error) {
-		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-	}}, nil
+	return &gateway{cfg: cfg, ca: ca, signer: signer, key: key, bridge: bridge, transport: transport, upgrades: upgrades, resolve: resolve, local: local}, nil
 }
 
 func (g *gateway) identity(r *http.Request) (string, error) {
@@ -166,7 +351,9 @@ func authority(raw, scheme string) (string, error) {
 		return "", errors.New("invalid authority")
 	}
 	u, err := url.Parse(scheme + "://" + raw)
-	if err != nil || u.Hostname() == "" {
+	// A trailing dot names the same host to DNS but not to the allowlist or the
+	// per-agent rules ("evil.com." is not "evil.com"), so it is refused.
+	if err != nil || u.Hostname() == "" || strings.HasSuffix(u.Hostname(), ".") {
 		return "", errors.New("invalid authority")
 	}
 	port := u.Port()
@@ -178,6 +365,48 @@ func authority(raw, scheme string) (string, error) {
 		}
 	}
 	return net.JoinHostPort(strings.ToLower(u.Hostname()), port), nil
+}
+
+// Fork (FORK-README "Multi-account Google through Iron"): Iron replaces the
+// placeholder `nc-google-<slug>` in Authorization with that Google account's
+// access token. NanoClaw must know which account a request uses, so the front
+// reports it; any other shape that mentions the placeholder is refused.
+var googleAccountPlaceholder = regexp.MustCompile(`^Bearer nc-google-([a-z0-9-]{1,32})$`)
+
+func mentionsPlaceholder(value string) bool {
+	if strings.Contains(strings.ToLower(value), "nc-google-") {
+		return true
+	}
+	// Iron decodes Basic credentials before replacing, so look inside them too.
+	if len(value) > 6 && strings.EqualFold(value[:6], "basic ") {
+		if decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(value[6:])); err == nil {
+			return strings.Contains(strings.ToLower(string(decoded)), "nc-google-")
+		}
+	}
+	return false
+}
+
+// credentialAccount returns "google:<slug>" for one exact placeholder header,
+// "" when no Authorization value mentions a placeholder, and an error otherwise.
+func credentialAccount(h http.Header) (string, error) {
+	values := h.Values("Authorization")
+	mentioned := false
+	for _, value := range values {
+		if mentionsPlaceholder(value) {
+			mentioned = true
+		}
+	}
+	if !mentioned {
+		return "", nil
+	}
+	if len(values) != 1 {
+		return "", errors.New("account placeholder with more than one Authorization header")
+	}
+	match := googleAccountPlaceholder.FindStringSubmatch(values[0])
+	if match == nil {
+		return "", errors.New("malformed account placeholder")
+	}
+	return "google:" + match[1], nil
 }
 
 // unlistedCandidate says whether a host that is not on the allowlist may still
@@ -199,22 +428,39 @@ func listing(unlisted bool) string {
 	return "listed"
 }
 
-var cgnat = netip.MustParsePrefix("100.64.0.0/10")
-var thisNetwork = netip.MustParsePrefix("0.0.0.0/8")
+// Ranges netip has no predicate for: CGNAT, "this network", benchmarking,
+// reserved class E (with broadcast), and the IPv6 forms that carry an IPv4
+// address a gateway may translate back (IPv4-compatible, NAT64, 6to4, Teredo).
+var nonPublicPrefixes = func() []netip.Prefix {
+	var out []netip.Prefix
+	for _, cidr := range []string{"100.64.0.0/10", "0.0.0.0/8", "198.18.0.0/15", "240.0.0.0/4", "::/96", "64:ff9b::/96", "2002::/16", "2001::/32"} {
+		out = append(out, netip.MustParsePrefix(cidr))
+	}
+	return out
+}()
 
 // nonPublic covers loopback, link-local, private (10/8, 172.16/12, 192.168/16,
-// fc00::/7), CGNAT, unspecified and multicast addresses.
+// fc00::/7), unspecified and multicast addresses, plus nonPublicPrefixes.
 func nonPublic(addr netip.Addr) bool {
 	addr = addr.Unmap()
-	return !addr.IsValid() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
-		addr.IsInterfaceLocalMulticast() || addr.IsMulticast() || addr.IsPrivate() || addr.IsUnspecified() ||
-		cgnat.Contains(addr) || thisNetwork.Contains(addr)
+	if !addr.IsValid() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
+		addr.IsInterfaceLocalMulticast() || addr.IsMulticast() || addr.IsPrivate() || addr.IsUnspecified() {
+		return true
+	}
+	for _, prefix := range nonPublicPrefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 // publicOnly resolves an unlisted host and accepts it only when it resolves and
 // every address is public (fork). Listed hosts never come here: LAN relay names
-// resolve to Docker's 172.x addresses on purpose. Defense in depth only: the
-// backend resolves again at dial time, where Iron's deny list applies.
+// resolve to Docker's 172.x addresses on purpose. It runs only after NanoClaw
+// approved the request, so a name nobody approved is never looked up (no DNS
+// channel out of the agents' network). Defense in depth only: the backend
+// resolves again at dial time (Iron applies its deny list there; OneCLI has none).
 func (g *gateway) publicOnly(ctx context.Context, host string) bool {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -228,6 +474,16 @@ func (g *gateway) publicOnly(ctx context.Context, host string) bool {
 		}
 	}
 	return true
+}
+
+// listed says whether target (host:port, normalized) skips the unlisted rules:
+// an allowed host on any port, or a local host on the port its entry names.
+func (g *gateway) listed(target string) bool {
+	host, _, err := net.SplitHostPort(target)
+	if err != nil {
+		return false
+	}
+	return g.allowed(host) || g.local[target]
 }
 
 func (g *gateway) allowed(host string) bool {
@@ -281,20 +537,57 @@ func safeRequest(r *http.Request) *pb.HttpRequest {
 	return &pb.HttpRequest{Method: r.Method, Url: u.String(), Host: r.URL.Host}
 }
 
-func (g *gateway) approve(ctx context.Context, r *http.Request, identity string, unlisted bool) (bool, error) {
+// forwardable is the only method shape the front sends on. Methods are
+// case-sensitive, and the bridge reads the method to tell a request from the
+// tunnel preflight, so "connect", "Connect" or any other odd token never passes.
+var forwardable = regexp.MustCompile(`^[A-Z]{1,16}$`)
+
+// approve asks NanoClaw. preflight is true only for the CONNECT that opens a
+// tunnel (from connect, never from a request the client wrote inside one); the
+// front says so itself in metadata, so the bridge need not trust the method.
+// The second result is the agent's upstream Proxy-Authorization (upstream mode):
+// set only on an approved request, and only from the bridge's own reply.
+func (g *gateway) approve(ctx context.Context, r *http.Request, identity string, unlisted bool, account string, preflight bool) (bool, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(g.cfg.TimeoutMS)*time.Millisecond)
 	defer cancel()
 	ctx = metadata.AppendToOutgoingContext(ctx, "x-iron-workload-identity", identity, "x-iron-host-listing", listing(unlisted))
-	if r.Method != "CONNECT" {
+	if account != "" {
+		ctx = metadata.AppendToOutgoingContext(ctx, "x-nanoclaw-credential-account", account)
+	}
+	if preflight {
+		ctx = metadata.AppendToOutgoingContext(ctx, "x-nanoclaw-tunnel-preflight", "1")
+	} else if g.pools != nil && g.cfg.SummaryCommand == "" {
+		// Upstream mode asks about network access only; the upstream proxy keeps
+		// its own credential approvals, so no request body is read for a summary.
+		ctx = metadata.AppendToOutgoingContext(ctx, "x-iron-request-payload", requestPayload(r))
+	} else {
 		summary, err := g.summarize(ctx, r)
 		if err != nil {
-			return false, err
+			return false, "", err
 		}
 		ctx = metadata.AppendToOutgoingContext(ctx, "x-iron-approval-summary", base64.StdEncoding.EncodeToString(summary), "x-iron-request-payload", requestPayload(r))
 	}
-	reply, err := g.bridge.TransformRequest(ctx, &pb.TransformRequestRequest{Request: safeRequest(r)})
+	var header metadata.MD
+	reply, err := g.bridge.TransformRequest(ctx, &pb.TransformRequestRequest{Request: safeRequest(r)}, grpc.Header(&header))
 	// No custom responses or request mutations are accepted from the decision service.
-	return err == nil && reply != nil && reply.Action == pb.TransformAction_TRANSFORM_ACTION_CONTINUE && reply.Response == nil && reply.ModifiedRequest == nil, err
+	if err != nil || reply == nil || reply.Action != pb.TransformAction_TRANSFORM_ACTION_CONTINUE || reply.Response != nil || reply.ModifiedRequest != nil {
+		return false, "", err
+	}
+	return true, upstreamAuth(header), nil
+}
+
+// upstreamAuth reads exactly one well-formed credential from the bridge's reply
+// metadata; anything else is "", which upstream mode refuses.
+func upstreamAuth(header metadata.MD) string {
+	values := header.Get(upstreamAuthHeader)
+	if len(values) != 1 {
+		return ""
+	}
+	decoded, err := base64.StdEncoding.DecodeString(values[0])
+	if err != nil || !validUpstreamAuth(string(decoded)) {
+		return ""
+	}
+	return string(decoded)
 }
 
 // requestPayload is "none" only when nothing beyond the URL and headers leaves:
@@ -375,7 +668,9 @@ func deny(r *http.Request, status int) *http.Response {
 }
 
 func (g *gateway) forward(r *http.Request, identity, tunnel string) *http.Response {
-	if r.Method == "CONNECT" || r.URL.User != nil || (r.URL.Scheme != "http" && r.URL.Scheme != "https") || (r.Header.Get("Upgrade") != "" && !strings.EqualFold(r.Header.Get("Upgrade"), "websocket")) {
+	// No CONNECT in any letter case where a request is expected, and no method
+	// outside plain upper-case letters (fork: "connect" once passed as a preflight).
+	if strings.EqualFold(r.Method, "CONNECT") || !forwardable.MatchString(r.Method) || r.URL.User != nil || (r.URL.Scheme != "http" && r.URL.Scheme != "https") || (r.Header.Get("Upgrade") != "" && !strings.EqualFold(r.Header.Get("Upgrade"), "websocket")) {
 		return deny(r, 403)
 	}
 	target, err := authority(r.URL.Host, r.URL.Scheme)
@@ -388,14 +683,19 @@ func (g *gateway) forward(r *http.Request, identity, tunnel string) *http.Respon
 	}
 	// Plain HTTP to the local model host needs a written-out port (port 80 vanishes
 	// from normalized URLs); the bridge then admits only the configured model's port.
+	// The upstream credential rides on CONNECT alone. A plain HTTP request would
+	// carry it on the request line, so upstream mode forwards HTTPS only.
+	if g.pools != nil && r.URL.Scheme != "https" {
+		return deny(r, 403)
+	}
 	local := r.URL.Scheme == "http" && tunnel == "" && strings.EqualFold(r.URL.Hostname(), localModelHost)
 	if local && (r.URL.Port() == "" || r.URL.Port() == "80") {
 		return deny(r, 403)
 	}
 	// A host off the allowlist is no longer refused here: it goes to NanoClaw
 	// marked unlisted, and only an explicit approval lets it through.
-	unlisted := !local && !g.allowed(r.URL.Hostname())
-	if unlisted && (!unlistedCandidate(r.URL.Hostname()) || r.URL.Scheme != "https" || !strings.HasSuffix(target, ":443") || !g.publicOnly(r.Context(), r.URL.Hostname())) {
+	unlisted := !local && !g.listed(target)
+	if unlisted && (!unlistedCandidate(r.URL.Hostname()) || r.URL.Scheme != "https" || !strings.HasSuffix(target, ":443")) {
 		return deny(r, 403)
 	}
 	// Approval matches host:port only, so the local model exposes the OpenAI API
@@ -403,18 +703,39 @@ func (g *gateway) forward(r *http.Request, identity, tunnel string) *http.Respon
 	if local && !openAIRequest(r) {
 		return deny(r, 403)
 	}
-	if ok, err := g.approve(r.Context(), r, identity, unlisted); err != nil || !ok {
+	// The account placeholder is read from the Authorization header itself (the
+	// one Iron rewrites), never from a custom header, and the header is left as is.
+	account, err := credentialAccount(r.Header)
+	if err != nil {
 		return deny(r, 403)
+	}
+	ok, credential, err := g.approve(r.Context(), r, identity, unlisted, account, false)
+	if err != nil || !ok {
+		return deny(r, 403)
+	}
+	// Only now is an unlisted name looked up (fork): an approved name that
+	// resolves to a private address is still refused.
+	if unlisted && !g.publicOnly(r.Context(), r.URL.Hostname()) {
+		return deny(r, 403)
+	}
+	transport, upgrades := g.transport, g.upgrades
+	if g.pools != nil {
+		// No credential in the approval (a mapping miss) is a refusal: without one
+		// the upstream proxy would serve a raw, uninspected tunnel.
+		pool, err := g.pools.get(credential)
+		if err != nil {
+			return deny(r, 403)
+		}
+		transport, upgrades = pool.transport, pool.upgrades
 	}
 	out := r.Clone(r.Context())
 	out.RequestURI = ""
 	out.Header = r.Header.Clone()
 	stripHopHeaders(out.Header)
-	transport := g.transport
 	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		out.Header.Set("Connection", "Upgrade")
 		out.Header.Set("Upgrade", "websocket")
-		transport = g.upgrades
+		transport = upgrades
 	}
 	resp, err := transport.RoundTrip(out)
 	if err != nil {
@@ -494,15 +815,17 @@ func (g *gateway) connect(w http.ResponseWriter, r *http.Request, identity strin
 		return
 	}
 	host, _, _ := net.SplitHostPort(target)
-	unlisted := !g.allowed(host)
-	if unlisted && (!unlistedCandidate(host) || !strings.HasSuffix(target, ":443") || !g.publicOnly(r.Context(), host)) {
+	// No lookup here (fork): an unlisted name is resolved per request in
+	// forward, after NanoClaw approved it, never before.
+	unlisted := !g.listed(target)
+	if unlisted && (!unlistedCandidate(host) || !strings.HasSuffix(target, ":443")) {
 		http.Error(w, "Forbidden", 403)
 		return
 	}
 	check := r.Clone(r.Context())
 	check.URL = &url.URL{Scheme: "https", Host: r.Host}
 	check.Host = r.Host
-	if ok, err := g.approve(r.Context(), check, identity, unlisted); err != nil || !ok {
+	if ok, _, err := g.approve(r.Context(), check, identity, unlisted, "", true); err != nil || !ok {
 		http.Error(w, "Forbidden", 403)
 		return
 	}
@@ -720,28 +1043,33 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	iron := exec.Command("/usr/local/bin/iron-proxy", "-config", *backendConfig)
-	iron.Stdout = os.Stdout
-	iron.Stderr = os.Stderr
-	if err = iron.Start(); err != nil {
-		log.Fatal(err)
-	}
+	// Upstream mode runs no backend of its own: the credential proxy is another
+	// container, and a request it cannot reach is answered 502.
+	var iron *exec.Cmd
 	exited := make(chan error, 1)
-	go func() { exited <- iron.Wait(); stop() }()
-	// Do not publish the front listener until the stock backend has a listener.
-	backendURL, _ := url.Parse(cfg.Backend)
-	readyDeadline := time.Now().Add(30 * time.Second)
-	for {
-		conn, dialErr := net.DialTimeout("tcp", backendURL.Host, time.Second)
-		if dialErr == nil {
-			conn.Close()
-			break
+	if cfg.Upstream == nil {
+		iron = exec.Command("/usr/local/bin/iron-proxy", "-config", *backendConfig)
+		iron.Stdout = os.Stdout
+		iron.Stderr = os.Stderr
+		if err = iron.Start(); err != nil {
+			log.Fatal(err)
 		}
-		if ctx.Err() != nil || time.Now().After(readyDeadline) {
-			iron.Process.Kill()
-			log.Fatal("stock Iron backend unavailable")
+		go func() { exited <- iron.Wait(); stop() }()
+		// Do not publish the front listener until the stock backend has a listener.
+		backendURL, _ := url.Parse(cfg.Backend)
+		readyDeadline := time.Now().Add(30 * time.Second)
+		for {
+			conn, dialErr := net.DialTimeout("tcp", backendURL.Host, time.Second)
+			if dialErr == nil {
+				conn.Close()
+				break
+			}
+			if ctx.Err() != nil || time.Now().After(readyDeadline) {
+				iron.Process.Kill()
+				log.Fatal("stock Iron backend unavailable")
+			}
+			time.Sleep(100 * time.Millisecond)
 		}
-		time.Sleep(100 * time.Millisecond)
 	}
 	server := &http.Server{Addr: cfg.Listen, Handler: g, ReadHeaderTimeout: 15 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 65536}
 	go func() {
@@ -752,8 +1080,10 @@ func main() {
 	}()
 	<-ctx.Done()
 	server.Close()
-	g.transport.CloseIdleConnections()
-	g.upgrades.CloseIdleConnections()
+	g.closeIdle()
+	if iron == nil {
+		return
+	}
 	iron.Process.Signal(syscall.SIGTERM)
 	select {
 	case <-exited:

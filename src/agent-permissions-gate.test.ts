@@ -32,6 +32,7 @@ import {
   type GatewayProviderDefinition,
 } from './gateway-providers/index.js';
 import { loadPermissions, savePermissions, type PermissionsFile } from './agent-permissions.js';
+import { alwaysAllowOffered } from './agent-permissions-gate.js';
 
 const delivered: string[] = [];
 const delivery: ChannelDeliveryAdapter = {
@@ -67,7 +68,7 @@ let counter = 0;
 function request(
   host: string,
   method = 'GET',
-  opts: { unlisted?: boolean; path?: string; session?: string } = {},
+  opts: { unlisted?: boolean; path?: string; session?: string; account?: string } = {},
 ): GatewayApprovalRequest {
   const sessionId = opts.session ?? 'session-1';
   return {
@@ -80,7 +81,13 @@ function request(
     createdAt: new Date().toISOString(),
     title: 'Network credentials request',
     question: `Allow ${method} ${host}?`,
-    audit: { method, host, path: opts.path ?? '/', ...(opts.unlisted ? { unlisted: true } : {}) },
+    audit: {
+      method,
+      host,
+      path: opts.path ?? '/',
+      ...(opts.unlisted ? { unlisted: true } : {}),
+      ...(opts.account ? { account: opts.account } : {}),
+    },
   };
 }
 
@@ -252,10 +259,11 @@ describe('Always allow', () => {
     expect(delivered.filter((content) => JSON.parse(content).type === 'ask_question')).toHaveLength(1);
   });
 
-  it('is ignored on a card that did not offer it, beyond the one-time approval', async () => {
+  it('is a denial on a card that did not offer it, and records nothing', async () => {
     const coordinator = await start();
     const pending = decide(request('api.github.com', 'POST'));
     const shown = await card();
+    expect(shown.options.map((o) => o.value)).toEqual(['approve', 'reject']);
     await coordinator.handleGatewayApprovalResponse({
       questionId: shown.questionId,
       value: 'always_allow',
@@ -264,8 +272,22 @@ describe('Always allow', () => {
       platformId: 'owner',
       threadId: null,
     });
-    expect(await pending).toBe('approve');
+    expect(await pending).toBe('deny');
     expect(loadPermissions().status).toBe('missing');
+  });
+
+  it('reads the offer from the stored card only', () => {
+    const offered = JSON.stringify([{ value: 'approve' }, { value: 'always_allow' }, { value: 'reject' }]);
+    expect(alwaysAllowOffered({ options_json: offered }, 'always_allow')).toBe(true);
+    expect(alwaysAllowOffered({ options_json: offered }, 'approve')).toBe(false);
+    for (const options_json of [
+      '[{"value":"approve"},{"value":"reject"}]',
+      '[]',
+      '{not json',
+      'null',
+      '{"value":"always_allow"}',
+    ])
+      expect(alwaysAllowOffered({ options_json }, 'always_allow')).toBe(false);
   });
 });
 
@@ -328,5 +350,15 @@ describe('research mode', () => {
     const coordinator = await import('./gateway-approval-coordinator.js');
     await coordinator.startGatewayApprovalCoordinator(gateway, delivery, vi.fn(), { timeoutMs: 5_000 });
     expect(await decide(request('news.example.org', 'GET', { unlisted: true }))).toBe('deny');
+  });
+});
+
+describe('account placeholders', () => {
+  it('denies every account-marked request, even on an allowed host; unmarked requests are unaffected', async () => {
+    const rules = [{ host: 'gmailmcp.googleapis.com', methods: ['*'], level: 'allow' as const }];
+    policy({ agents: { robert: { unlisted: 'never', rules, accounts: ['google:tia'] } } });
+    await start();
+    expect(await decide(request('gmailmcp.googleapis.com', 'POST', { account: 'google:tia' }))).toBe('deny');
+    expect(await decide(request('gmailmcp.googleapis.com', 'POST'))).toBe('approve');
   });
 });

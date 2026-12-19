@@ -7,3 +7,4 @@
  */
 import './onecli.js';
 import './iron-proxy.js';
+import './onecli-filtered.js'; // fork: egress filter in front of OneCLI (FORK-README)

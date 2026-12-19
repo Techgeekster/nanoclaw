@@ -13,6 +13,7 @@ import {
   normalizePathPrefix,
   parsePermissions,
   removeRules,
+  requestHost,
   updatePermissions,
   upsertRule,
   type PermissionRule,
@@ -69,6 +70,14 @@ describe('matchRule', () => {
     const rules = [rule({ host: 'a.example.com', level: 'allow' })];
     expect(matchRule(rules, { host: 'A.example.com:443', method: 'GET' }).rule).toBeDefined();
     expect(matchRule(rules, { host: 'a.example.com:8443', method: 'GET' }).rule).toBeUndefined();
+  });
+
+  it('reads a trailing-dot host as the host it resolves to, so never and suffix rules still apply', () => {
+    const rules = [rule({ host: 'evil.com', level: 'never' }), rule({ host: '*.example.com', level: 'never' })];
+    for (const host of ['evil.com.', 'EVIL.com.:443', 'evil.com..', 'a.example.com.', 'a.example.com.:443'])
+      expect(matchRule(rules, { host, method: 'GET' }).rule?.level).toBe('never');
+    expect(requestHost('evil.com.:8443')).toBe('evil.com:8443');
+    expect(requestHost('Evil.com.')).toBe('evil.com');
   });
 
   it.each(['/v1/../admin', '/v1/%2e%2e/admin', '/v1%2Fadmin', '/v1//admin', '/v1\\admin', undefined])(
@@ -205,5 +214,15 @@ describe('alwaysAllowRule', () => {
 
   it('refuses a host with a non-default port', () => {
     expect(() => alwaysAllowRule('api.example.com:8443', 'GET')).toThrow();
+  });
+});
+
+describe('accounts key (written by the Iron branch)', () => {
+  it('is kept as read, so a file written there round-trips unchanged', () => {
+    const accounts = { 'google:tia': ['calendarmcp.googleapis.com'] };
+    const parsed = parsePermissions({ version: 1, agents: { a: { accounts }, b: {} } });
+    expect(parsed.agents.a.accounts).toEqual(accounts);
+    expect(parsed.agents.b).toEqual({ unlisted: 'ask', rules: [] });
+    expect(parsePermissions(JSON.parse(JSON.stringify(parsed)))).toEqual(parsed);
   });
 });

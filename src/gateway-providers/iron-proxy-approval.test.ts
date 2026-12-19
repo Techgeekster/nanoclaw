@@ -14,8 +14,10 @@ vi.mock('../log.js', () => ({
 
 import {
   IRON_PROXY_IDENTITY_METADATA,
+  IRON_PROXY_ACCOUNT_METADATA,
   IRON_PROXY_LISTING_METADATA,
   IRON_PROXY_PAYLOAD_METADATA,
+  IRON_PROXY_PREFLIGHT_METADATA,
   IronProxyApprovalBridge,
   type IronApprovalIdentity,
 } from './iron-proxy-approval.js';
@@ -372,16 +374,13 @@ it.each([
   expect(await pending.result).toMatchObject({ action: 2 });
 });
 
-it('hands core the method exactly as the front received it', async () => {
+it('refuses a method the front would not forward, before any card', async () => {
   const md = metadata();
   md.set(IRON_PROXY_PAYLOAD_METADATA, 'none');
-  const pending = transformCall({ request: { method: 'get', host: 'docs.example.test', url: '/write' } }, md);
-  await vi.waitFor(() => expect(held.size).toBe(1));
-  const decision = [...held.values()][0];
-  expect(decision.request.destination).toEqual({ host: 'docs.example.test', method: 'get', sendsPayload: false });
-  expect(decision.request.audit).toEqual({ method: 'GET', host: 'docs.example.test', path: '/write' });
-  decision.resolve('deny');
-  expect(await pending.result).toMatchObject({ action: 2 });
+  expect(await transform({ request: { method: 'get', host: 'docs.example.test', url: '/write' } }, md)).toMatchObject({
+    action: 2,
+  });
+  expect(held.size).toBe(0);
 });
 
 describe('per-agent permission metadata (fork)', () => {
@@ -428,4 +427,89 @@ describe('per-agent permission metadata (fork)', () => {
   it('does not flag a plain path', async () => {
     expect((await audit([], 'https://docs.example.test/v1/messages'))?.pathUnsafe).toBeUndefined();
   });
+});
+
+describe('credential account metadata (fork)', () => {
+  async function auditFor(values: string[]) {
+    const md = metadata();
+    for (const value of values) md.add(IRON_PROXY_ACCOUNT_METADATA, value);
+    const pending = transformCall({ request: { method: 'GET', host: 'gmailmcp.googleapis.com', url: '/mcp/v1' } }, md);
+    await vi.waitFor(() => expect(held.size).toBe(1));
+    const decision = [...held.values()][0];
+    decision.resolve('deny');
+    await pending.result;
+    return decision.request.audit;
+  }
+
+  it('passes a front-attested account to core', async () => {
+    expect((await auditFor(['google:tia']))?.account).toBe('google:tia');
+  });
+
+  it('adds nothing without the metadata', async () => {
+    expect((await auditFor([]))?.account).toBeUndefined();
+  });
+
+  it.each([
+    [['google:tia', 'google:cody']],
+    [['google:Tia']],
+    [['github:tia']],
+    [['google:']],
+    [[`google:${'a'.repeat(33)}`]],
+  ])('rejects malformed account %j', async (values) => {
+    const md = metadata();
+    for (const value of values) md.add(IRON_PROXY_ACCOUNT_METADATA, value);
+    expect(
+      await transform({ request: { method: 'GET', host: 'gmailmcp.googleapis.com', url: '/mcp/v1' } }, md),
+    ).toMatchObject({ action: 2 });
+    expect(held.size).toBe(0);
+  });
+});
+
+describe('tunnel preflight and exact methods (fork)', () => {
+  const connect = (method: string, md = metadata()) =>
+    transform({ request: { method, url: '//api.anthropic.com:443', host: 'api.anthropic.com:443' } }, md);
+  const marked = (...values: string[]) => {
+    const md = metadata();
+    for (const value of values) md.add(IRON_PROXY_PREFLIGHT_METADATA, value);
+    return md;
+  };
+
+  it('continues the exact CONNECT, with the front mark or from an older front', async () => {
+    expect(await connect('CONNECT', marked('1'))).toMatchObject({ action: 1 });
+    expect(await connect('CONNECT')).toMatchObject({ action: 1 });
+    expect(held.size).toBe(0);
+  });
+
+  it.each(['connect', 'Connect', 'cOnNeCt', 'CONNECT ', 'get', 'Post', 'M-SEARCH', ''])(
+    'rejects method %j outright, with no card',
+    async (method) => {
+      expect(await connect(method)).toMatchObject({ action: 2 });
+      expect(await connect(method, marked('1'))).toMatchObject({ action: 2 });
+      expect(
+        await transform({ request: { method, url: '/guide', host: 'docs.example.test' } }, marked()),
+      ).toMatchObject({ action: 2 });
+      expect(held.size).toBe(0);
+    },
+  );
+
+  it.each([[['1', '1']], [['0']], [['true']], [['']]])('rejects a malformed preflight mark %j', async (values) => {
+    expect(await connect('CONNECT', marked(...values))).toMatchObject({ action: 2 });
+    expect(held.size).toBe(0);
+  });
+
+  it('rejects the preflight mark on anything but CONNECT', async () => {
+    expect(
+      await transform({ request: { method: 'GET', url: '/guide', host: 'docs.example.test' } }, marked('1')),
+    ).toMatchObject({ action: 2 });
+    expect(held.size).toBe(0);
+  });
+
+  it.each(['evil.com.', 'evil.com.:443', 'evil.com..', 'api.github.com.:8443', 'evil.com.:'])(
+    'rejects the trailing-dot host %s',
+    async (host) => {
+      expect(await transform({ request: { method: 'GET', url: '/', host } })).toMatchObject({ action: 2 });
+      expect(await transform({ request: { method: 'CONNECT', url: `//${host}`, host } })).toMatchObject({ action: 2 });
+      expect(held.size).toBe(0);
+    },
+  );
 });

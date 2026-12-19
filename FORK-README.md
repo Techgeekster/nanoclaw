@@ -3,7 +3,7 @@
 Welcome. This document is for a developer (or a Claude session) who is new to this fork and needs to understand it before changing or updating anything. It explains what NanoClaw is, how this particular install is set up, how work flows through it, every way it differs from upstream and **why**, and the rules and gotchas learned the hard way.
 
 - **Fork:** `Techgeekster/nanoclaw` (public). **Upstream:** `nanocoai/nanoclaw`.
-- **Last reviewed:** 2026-12-17 (Pawsie `outage-review` skill). Prior note: 2026-12-04, after upstream release v2026.11.0 (78 commits on top at that point).
+- **Last reviewed:** 2026-12-19 (egress filter in front of OneCLI, section 7; Iron entries marked parked). Before that: 2026-12-17 (Pawsie `outage-review` skill). Prior note: 2026-12-04, after upstream release v2026.11.0 (78 commits on top at that point).
 - **Keep this file current.** `CLAUDE.md` tells every Claude session to update it whenever a fork customization changes or NanoClaw is updated. If you change something here, update the relevant section in the same change.
 
 > This repo is public. Don't put secrets, personal details, or private repo contents in this file.
@@ -309,17 +309,146 @@ A Caddy container, `nanoclaw-lan-relay`, gives LAN devices HTTPS names that the 
 **Home Assistant headers:** Caddy strips `X-Forwarded-*` for Home Assistant. Otherwise HA answers 400, since no `trusted_proxies` is set.
 
 **How each gateway handles the relay's certificate:**
-- **Iron trusts the relay root through `SSL_CERT_DIR`,** which Go adds to the public bundle. `SSL_CERT_FILE` would replace the bundle instead. `.env` has `NANOCLAW_LAN_RELAY_NETWORK` and `NANOCLAW_LAN_RELAY_CA_DIR`. A fork patch in `.claude/skills/add-iron-proxy/scripts/setup.ts` mounts the CA dir, sets `SSL_CERT_DIR` and connects the proxy to the relay network whenever setup recreates it. This takes effect at the next setup run.
+- *(Parked with Iron, 2026-12-19.)* **Iron trusts the relay root through `SSL_CERT_DIR`,** which Go adds to the public bundle. `SSL_CERT_FILE` would replace the bundle instead. `.env` has `NANOCLAW_LAN_RELAY_NETWORK` and `NANOCLAW_LAN_RELAY_CA_DIR`. A fork patch in `.claude/skills/add-iron-proxy/scripts/setup.ts` mounts the CA dir, sets `SSL_CERT_DIR` and connects the proxy to the relay network whenever setup recreates it. This takes effect at the next setup run.
 - **OneCLI 1.45 can't trust a custom CA.** It trusts only the public roots built into the program (reqwest `rustls-tls` / webpki-roots), so it ignores `SSL_CERT_*`. This is also why Unifi never worked on OneCLI.
   - `~/.onecli/docker-compose.override.yml` sets `GATEWAY_SKIP_VERIFY_HOSTS` to the four relay names only.
   - The unchecked hop stays inside the private `onecli_onecli` network. Caddy's hop to the UDM stays pinned to the device's certificate.
   - Applied 2026-12-18 by recreating the container with `docker compose up -d onecli` in `~/.onecli`.
 - **OneCLI secret moved:** the "Unifi API" secret's host is now `unifi.home.lan` (was `192.168.0.1`). Unifi Manager confirmed `GET /proxy/network/integration/v1/sites` returns 200 and updated its memory.
-- **HA secrets stay on their old hosts while on OneCLI.** They move to the relay names at the Iron switch.
+- **HA secrets stay on their old hosts while on OneCLI.** They were to move to the relay names at the Iron switch, which is parked (2026-12-19). Behind the egress filter they can move to the relay names whenever Tia chooses; the names must then be on `local-hosts.json` and on each agent's site list.
 
-**Iron setup note:** the add-iron-proxy setup writes `NANOCLAW_EGRESS_LOCKDOWN=true`. It was set back to `false` on 2026-12-18 because the install still runs on OneCLI, and a skill refresh sets it to true again.
+**Iron setup note (Iron is parked, 2026-12-19; see "Egress filter in front of OneCLI"):** the add-iron-proxy setup writes `NANOCLAW_EGRESS_LOCKDOWN=true`. It was set back to `false` on 2026-12-18 because the install still runs on OneCLI, and a skill refresh sets it to true again.
+
+### Egress filter in front of OneCLI (2026-12-19, built, not switched on)
+
+**What it is.** OneCLI stays the credential gateway. NanoClaw's own egress front, a small Go proxy, sits before it:
+
+```
+agent  →  front (reads the request, asks NanoClaw)  →  OneCLI gateway (adds credentials)  →  internet
+```
+
+- **OneCLI keeps** every credential, its app connections and multi-account OAuth, its `connect_url` answers, and its own approval cards. Nothing in OneCLI changes.
+- **The front adds** what OneCLI has no setting for:
+  - a site list per agent (`data/agent-permissions.json`, `ncl permissions`);
+  - an approval card for a site off the list (Allow once / Always allow for this agent / Deny);
+  - research mode;
+  - a refusal for any unlisted name that resolves to a private or LAN address.
+
+*Why:* Tia prefers OneCLI's connection experience to Iron Control's. But OneCLI has no general egress control: an agent with a token can reach any site. OneCLI 1.45 also serves a request that carries **no** token as a raw tunnel that it neither inspects nor logs against an agent (`apps/gateway/src/gateway.rs`, `handle_connect`). So agents must not be able to reach OneCLI at all, and something else has to decide where they may go.
+
+**Status:** built and tested on a throwaway copy (below). The live install still runs plain `onecli` with lockdown off. Nothing here takes effect until the cutover steps are run.
+
+#### How it works
+
+| Piece | Where | What it does |
+|---|---|---|
+| Gateway provider `onecli-filtered` | `src/gateway-providers/onecli-filtered.ts` (+ test), one import in `installed.ts` | Wraps the installed `onecli` provider without changing it. Per session it takes OneCLI's contribution, moves the proxy variables to the front, sets `NO_PROXY`/`no_proxy` to `localhost,127.0.0.1,::1` (as Iron did), swaps OneCLI's CA for the front's CA at the same container paths, and keeps OneCLI's token out of the container. It refuses to start a session unless `NANOCLAW_EGRESS_LOCKDOWN=true`, and unless the agents' network holds only what it may (see Networks). |
+| Approval bridge, egress-only mode | `src/gateway-providers/iron-proxy-approval.ts` (`egressOnly`; test `iron-proxy-approval-egress.test.ts`; payload copy kept identical) | The same bridge Iron used. In this mode every host except a model host is held to the agent's own list; the card is titled "Network access request"; request bodies are never read; and each approval carries that agent's upstream credential back to the front. |
+| Front, upstream mode | `.claude/skills/add-iron-proxy/front-proxy/main.go` (`upstream` in its configuration; test `upstream_test.go`) | The same front, forwarding to OneCLI over the network instead of to Iron on loopback. HTTPS only. One connection pool per agent credential. Upstream it trusts OneCLI's CA and nothing else. |
+| Front image | `scripts/fork-onecli-filter/Dockerfile` | One static binary on a distroless base. Both bases pinned by digest. The build runs gofmt, vet and the front's tests. |
+| Setup script | `scripts/fork-onecli-filter-setup.ts` (+ test) | Checks OneCLI's TLS settings, creates the front's material, records OneCLI's CA, writes `front.json`, builds the image, checks the agents' network and starts the container. `--plan` prints what it would do. It never touches OneCLI, `.env` or the host service. |
+| Agent instructions | `container/skills/onecli-filter-gateway/` | One paragraph on site lists, cards and research mode, plus a skill for diagnosing a refusal. Agents also keep `onecli-gateway`. |
+| End-to-end test | `scripts/fork-onecli-filter/e2e/` (`run.sh up`, `test`, `down`) | Builds the whole path with a throwaway OneCLI and proves the claims below. It refuses to run in a checkout that has a `.env`. |
+
+**Core changes: one line.** `src/gateway-providers/installed.ts` gains `import './onecli-filtered.js';`. Nothing else outside the fork's own files changed: no change to `onecli.ts`, the coordinator, the drivers or `egress-lockdown.ts`. (The 2-line `alwaysAllowOffered` change in `src/gateway-approval-coordinator.ts` came over with the permissions work and is listed in section 8.)
+
+**The token mapping (front identity → OneCLI token).**
+- OneCLI knows an agent by the token in its proxy URL. Today that URL is in the agent's environment. Behind the front it is not.
+- At session start the provider reads the URL from OneCLI's contribution and turns its user and password into the `Proxy-Authorization` value any HTTP client would send. It does not look at the token's format, so a later OneCLI with another format needs no change here.
+- That value is kept **in the host's memory only**, in the provider's lease table, keyed by the session's runtime identity (`<slug>/<agent group>/<session>`). It is never written to disk, never put in the container, and never in the front's configuration.
+- The agent gets a front identity instead: an `iw1` token, the runtime identity signed with the front's key (HMAC-SHA256). It is worth nothing at OneCLI.
+- For each request the front asks the bridge over its Unix socket (mode 600, in a mode 700 directory). On an approval, and only then, the bridge answers with that session's `Proxy-Authorization` value in gRPC reply metadata (`x-nanoclaw-upstream-proxy-authorization`). The front puts it on its CONNECT to OneCLI. No approval, no credential; no credential, no upstream connection.
+- **Revocation:** the entry is removed when the session's lease ends (`release`, or its signal). A card still open for that session is settled as denied. The front holds no copy that outlives a request, apart from idle connections it can only reuse after a fresh approval.
+- If the provider finds OneCLI's token anywhere else in what the container would receive (another variable, a mounted file), it refuses the session.
+
+**Networks.**
+- Agents sit on the internal network `nanoclaw-egress-<slug>`. Only the front and the test-env forwarder are attached there. The front's alias is `nanoclaw-egress-front`; `host.docker.internal` on that network stays with the forwarder.
+- The front is also on `onecli_onecli`, where it reaches OneCLI as `onecli:10255`. OneCLI is never attached to the agents' network.
+- **Membership is checked (2026-12-19 review, H1).** At every session start and every 2 seconds while sessions run, the provider lists the agents' network. Allowed: the front, `nanoclaw-testenv-forwarder`, and containers labeled as this install's agents (`nanoclaw-install=<slug>`, `nanoclaw-role=agent`). Anything else, and OneCLI's container above all (`ONECLI_GATEWAY_CONTAINER`, default `onecli`, or the upstream's host name), refuses new sessions and stops running ones, with an error-level log naming the container and the `docker network disconnect` command. Nothing is disconnected automatically; that stays a human's call. A failed inspection also refuses. The setup script runs the same check before it starts the front.
+- The front publishes no host port.
+
+**LAN relay names.** The front refuses any unlisted name that resolves to a private address. The four relay names resolve to Docker addresses on purpose, so they go in `data/session-materials/onecli-filter/local-hosts.json`. That list does **not** grant access: it only exempts a name from the private-address check. An agent still needs the name on its own site list. OneCLI resolves the names as it does today (`GATEWAY_SKIP_VERIFY_HOSTS`).
+- Entries are exact names, `host` or `host:port` (review L2). A wildcard, IP address, URL or bad port stops setup, and the front refuses to start with one. An entry without a port covers 443 only; any other port must be written out (`ha.home.lan:8123`). They go to the front as `local_hosts`, separate from the model hosts in `allowed_hosts`.
+
+**DNS (review M2).** The front looks an unlisted name up only after NanoClaw approved the request, never for the CONNECT preflight and never for a refused request, so a name nobody approved never leaves as a DNS query. An approved name that resolves to a private address is still refused (403). Model hosts and local names are not looked up, as before.
+
+**OneCLI's TLS settings (review L1).** Setup reads `~/.onecli/docker-compose.yml` and `docker-compose.override.yml` (or `NANOCLAW_ONECLI_COMPOSE_DIR`) and prints only `GATEWAY_SKIP_VERIFY_HOSTS`. It stops if that list has a wildcard, or if `GATEWAY_DANGER_ACCEPT_INVALID_CERTS` is present in any form (OneCLI treats it as on when merely set). It does not read OneCLI's `.env`.
+
+**Browsers (agent-browser).** Chromium never sends proxy credentials from a URL. It does answer a 407 challenge, and the front sends `Proxy-Authenticate: Basic`. `agent-browser` 0.27.1 takes its proxy from `HTTPS_PROXY` (user and password included) and answers that challenge over CDP with them, so the browser reaches the front as the agent with no extra piece: no local forwarder, no new flags. Chromium trusts the front's CA because the agent-runner already imports the gateway CA from `NODE_EXTRA_CA_CERTS` into `~/.pki/nssdb` at start (`browser-trust.ts`). agent-browser's own launch flags already turn off background networking and component updates, and in the e2e no background request reached the front. The `-` (no token) traffic seen in OneCLI's logs was Chromium using the proxy without credentials, which OneCLI 1.45 tunnels raw; behind the front it gets a 407 instead. A browser an agent launches itself (Playwright, Puppeteer) must be given the proxy user and password; the agents' instructions say so. Local servers bypass the proxy through `NO_PROXY` (Chromium also never proxies loopback), so Playwright against a local dev server works.
+
+**Runtime files** (not in git), all under `data/session-materials/onecli-filter/`: `ca.crt` and `ca.key` (the front's own CA, which agents trust), `workload-identity.key`, `upstream-ca.pem` (OneCLI's CA), `front.json`, `local-hosts.json`, `approval/` (the socket). Optional `.env` settings: `NANOCLAW_ONECLI_FILTER_CONTAINER`, `_PORT` (8080), `_UPSTREAM` (`http://onecli:10255`), `_UPSTREAM_NETWORK` (`onecli_onecli`), `_APPROVAL_TIMEOUT_MS`, `_MAX_PENDING`, plus `ONECLI_GATEWAY_CONTAINER` (`onecli`) and `NANOCLAW_ONECLI_COMPOSE_DIR` (`~/.onecli`). The approval socket's short path is a link under the temp directory; it must be this user's link to `approval/`, and it is checked again every time the bridge starts (review L3).
+
+**What differs from the Iron design.**
+- "Listed by the front" no longer means anything for access. Under Iron, a host on the install-wide allowlist with no agent rule got a credentials card. Here every host that is not a model host follows the agent's own list, then its `unlisted` mode.
+- Plain `http://` is refused, including the local-model route (`host.docker.internal`). No local model is configured today.
+- Account placeholders (`nc-google-<slug>`) are refused. They belong to the Iron branch's multi-account Google work, which this branch does not carry; OneCLI owns accounts here. The front still recognizes the placeholder (so the refusal is explicit), and the permissions file keeps an `accounts` key as it finds it, so a file written on the Iron branch is not damaged.
+- Research mode needs to know which hosts can hold a credential. OneCLI's API lists apps but not their hosts, so `src/gateway-providers/onecli-filtered-app-hosts.ts` carries the host list from OneCLI 1.45's `apps.rs`, and stored secrets are read from `/v1/secrets`. It over-reports on purpose. If OneCLI reports an app the list does not know, or a connected password vault, every host counts as credentialed and research mode reads are refused until the list is regenerated.
+  - Secret host patterns are matched with a port of OneCLI 1.45's `connect.rs::host_matches` (split on the first `*` anywhere, prefix and suffix, case-insensitive), and expanded per type like `secret_inject.rs::secret_host_patterns` (`openai` adds `api.openai.com`, `chatgpt.com`, `*.chatgpt.com`, `*.openai.com`). Any pattern shape `host_matches` would not treat as a host pattern, and any secret type 1.45 does not have, counts as `*` (review M1). Re-port both on a OneCLI upgrade.
+
+#### Tested (2026-12-19, throwaway environment only)
+
+After the security review (H1, M1–M3, L1–L3) and the browser and `NO_PROXY` fixes, same day:
+- Go: gofmt, vet and all front tests pass (new: post-approval lookup, local hosts exact and port-bound, and upstream-mode lowercase `connect`, non-uppercase methods and trailing-dot names).
+- End to end: **50 checks, all passed**, adding a real headless Chromium (agent-browser) through the front as the agent, with OneCLI injecting that agent's credential; agent B's browser refused; loopback reached by curl, Node `fetch` and Chromium; OneCLI attached to the agents' network refusing new sessions and stopping a running one, without being disconnected; setup refusing a wildcard skip-verify host and `GATEWAY_DANGER_ACCEPT_INVALID_CERTS`; and an approved private name still refused.
+
+Before the review:
+
+- Go: gofmt clean, `go vet` clean, all front tests pass, including upstream auth injection, a non-loopback upstream, the upstream CA, a mapping miss, and agent-supplied upstream auth.
+- Host: `pnpm run build` clean; full `pnpm test` 5902 passed.
+- End to end, 31 checks, all passed, against OneCLI `1.45.0` with a throwaway Postgres and a dummy secret:
+  - an allowed host works and OneCLI injects the dummy credential;
+  - an unlisted host raises a card and is refused until it is answered; a second agent with the same credential but no site list is refused;
+  - the agent cannot resolve or reach OneCLI, cannot use it as a proxy, and has no route to the internet;
+  - a client with no identity, or with a OneCLI token, gets 407 from the front; every CONNECT the front sent OneCLI carried an agent and was intercepted;
+  - a relay-style private name works when it is on both lists, and is refused otherwise;
+  - a WebSocket echoes through both hops;
+  - after the lease is released the old identity is refused.
+- Also checked by hand: `api.anthropic.com` through both hops reached Anthropic (401, as the throwaway holds no key) and came back with OneCLI's own `credential_not_found` answer and link.
+- **Not tested:** the real host with real cards, a real model call with a real key, and the live relay names.
+
+#### Cutover (not done; each step needs Tia's go-ahead)
+
+Expected downtime: one host restart (about a minute). Every running agent container is stopped at that restart and comes back on its next message, so work in progress is lost. Pick a quiet moment.
+
+1. **Site lists first.** Behind the filter every site that is not on an agent's list asks or is refused, where today everything passes. Review the egress inventory per agent and write the lists: `pnpm exec tsx scripts/fork-seed-agent-permissions.ts --inventory`, then `--write`, then `ncl permissions set` for what each agent needs. Scheduled tasks are refused unlisted sites outright, so their sites must be listed.
+2. **Local names.** Put the four relay names in `data/session-materials/onecli-filter/local-hosts.json` (a JSON array of exact names; add `:port` for any port but 443), and on the site list of each agent that uses them.
+3. **Check `.env`** has `NANOCLAW_EGRESS_NETWORK=nanoclaw-egress-a69ebab7`, the internal network the test-env forwarder is already on.
+4. **Start the front:** `pnpm exec tsx scripts/fork-onecli-filter-setup.ts` (`--plan` first to read what it will do). This changes nothing for agents yet. It stops first if OneCLI's skip-verify list has a wildcard, if `GATEWAY_DANGER_ACCEPT_INVALID_CERTS` is set, or if anything but the forwarder, the front and this install's agents is on the egress network. Confirm: `docker inspect nanoclaw-egress-front-a69ebab7` shows it running, read-only, on `onecli_onecli` and the egress network.
+5. **Switch**, in `.env`: `NANOCLAW_GATEWAY_PROVIDER=onecli-filtered` and `NANOCLAW_EGRESS_LOCKDOWN=true`.
+6. **Build and restart:** `pnpm run build`, re-stamp the upgrade marker if anything was committed (section 11), then `bash setup/lib/restart.sh`. The host stops every agent container that is not on the egress network.
+7. **Verify:**
+   - the host log shows `Gateway provider selected` with `onecli-filtered`, and `Iron Proxy approval bridge started`;
+   - a message to an agent gets an answer (the model call passes both hops);
+   - a site on its list works, with OneCLI's credential;
+   - a site off its list raises a "Network access request" card;
+   - `docker network inspect nanoclaw-egress-a69ebab7` lists only the front, the forwarder and agent containers.
+
+#### Rollback
+
+Nothing in OneCLI changes at cutover, so rollback is configuration only.
+1. In `.env`: `NANOCLAW_GATEWAY_PROVIDER=onecli` and `NANOCLAW_EGRESS_LOCKDOWN=false`.
+2. Stop the host, stop the agent containers started behind the filter (they hold a front identity and sit on the internal network, so they cannot work under plain OneCLI), start the host. They come back on their next message.
+3. The front may stay running, idle, or be removed with `docker rm -f nanoclaw-egress-front-a69ebab7`. Its material can stay for the next attempt.
+
+#### When OneCLI is upgraded (3.3.1, upstream PR #4674)
+
+1. Regenerate `onecli-filtered-app-hosts.ts` from the new `apps.rs` and update the version in its header.
+2. Set `onecli_image` in `scripts/fork-onecli-filter/e2e/run.sh` to the new image and run the e2e. It fails loudly if OneCLI no longer hands out a proxy URL with a credential and a CA, or no longer intercepts every request that carries a token (the front trusts only OneCLI's CA upstream).
+3. Re-run the setup script: it records OneCLI's CA again. If the CA changed and setup was not run, sessions are refused with a message naming the script.
+
+#### Open risks
+
+- **DNS between the two hops.** The front checks, after approval, that an unlisted name resolves to public addresses, but OneCLI resolves the name again when it connects, and OneCLI has no dial deny list (Iron had one). A site a human approved could answer with a private address the second time and reach the `onecli_onecli` network or the LAN. *Later option:* give OneCLI a resolver that drops private answers for public names, such as dnsmasq with `--stop-dns-rebind` (and `--rebind-domain-ok=/home.lan/` for the relay names) as OneCLI's DNS server.
+- **Test-env stacks have open internet (found 2026-12-19, review M3).** `supabase start` puts each stack on its own `supabase_network_<project>` network, an ordinary bridge (`Internal: false`), and publishes the database port on `0.0.0.0`. Checked on a throwaway db-only stack (CLI 2.121.0, since removed): the db container resolved and reached the internet, and the stack's own `postgres` role (whose connection string `ncl test-envs env` hands the agent) ran `create extension http` and fetched `https://example.com` (200). `pg_net` and `dblink` are available too, and the edge runtime runs arbitrary code. So an agent behind the front can send data anywhere through its test stack, with no card. *Suggested fix* (test-env module, not changed here): pre-create `supabase_network_<project>` as `--internal` before `supabase start` (the CLI reuses an existing network) and have the forwarder join that network and forward to the stack's containers instead of host ports; or drop the stack subnets' outbound traffic in `DOCKER-USER`. Also bind published ports to `127.0.0.1`, so the stack's default password is not on the LAN.
+- **Old tokens.** Until cutover every agent has had its OneCLI token in its environment. Afterwards the token is useless to it (OneCLI is unreachable), but it stays valid. Rotating the agent tokens in OneCLI after cutover would close that.
+- **The test-env forwarder** shares the agents' network. It forwards only the test-env port range, which does not include OneCLI's ports. Keep it that way. (The provider allows it on the network by its name.)
+- **Browsers launched outside agent-browser** get a 407 unless given the proxy user and password. Nothing leaks; their requests just fail.
+- **Host restarts refuse traffic.** While the host is down the bridge is down, so the front refuses every request. Agents see 403s until it is back. Iron behaved the same.
+- **Card volume at cutover** depends entirely on how complete the site lists are.
 
 ### OneCLI secrets copied into Iron (2026-12-18)
+
+> **Parked (2026-12-19).** Tia chose to keep OneCLI as the credential gateway, with the egress filter in front of it (see "Egress filter in front of OneCLI"). Iron and Iron Control stay installed but unselected. The copied secrets are unused; OneCLI remains the source of truth.
 
 `scripts/fork-onecli-to-iron.ts` copied 14 generic OneCLI secrets into Iron Control as inject-mode static secrets. Tia reviewed the script and ran it herself.
 - Each secret's stable ID is `onecli-<onecli id>`. The secrets are labeled `nanoclaw.fork/source=onecli` and granted to this install's principal.
@@ -342,11 +471,13 @@ OneCLI still holds every secret for rollback.
 - It sits on the internal egress network `nanoclaw-egress-a69ebab7`, which was created ahead of time with `--internal`. The host accepts an existing internal network.
 - On that network it takes the alias `host.docker.internal` and forwards **only** ports 55200–55229 (the `ncl test-envs` range) to the host.
 
-*Why:* under egress lockdown (Iron), agents can reach nothing but the gateway, so `ncl test-envs` stacks (HTTP and plain Postgres) would break. Iron uses the name `iron-proxy`, so `host.docker.internal` is free. The test-env module, `NO_PROXY` and PawSavvy's notes need no change. If the name ever clashes, set `NANOCLAW_TESTENV_HOST_ALIAS` instead.
+*Why:* under egress lockdown (first planned for Iron, now for the egress filter in front of OneCLI), agents can reach nothing but the gateway, so `ncl test-envs` stacks (HTTP and plain Postgres) would break. Iron uses the name `iron-proxy`, and the egress front uses `nanoclaw-egress-front`, so `host.docker.internal` is free. The test-env module, `NO_PROXY` and PawSavvy's notes need no change. If the name ever clashes, set `NANOCLAW_TESTENV_HOST_ALIAS` instead.
 
 *Verified:* from the egress network, a test-env port answers, while the internet and other host ports stay blocked. It's idle until lockdown is on.
 
 ### Egress inventory for the Iron allowlist (2026-12-18, temporary)
+
+> **Still needed (2026-12-19), for another reason.** Iron is parked, but the same inventory seeds each agent's site list for the egress filter in front of OneCLI. Disable the timer after that cutover instead.
 
 `~/.local/share/nanoclaw-egress-inventory/collect.py` reads the OneCLI gateway log and records which agent reached which host. The results go to `hosts.json` as counts with first and last seen.
 
@@ -361,7 +492,8 @@ OneCLI still holds every secret for rollback.
 - **Seed:** `pnpm exec tsx scripts/fork-seed-agent-permissions.ts` prints a starting file from the agent groups in the DB (`--inventory` also lists the egress inventory's hosts per agent on stderr). `--write` creates the file and refuses to replace one. Robert gets `unlisted: never` and allow rules for Gmail, Drive (`www.googleapis.com`), `oauth2.googleapis.com`, `accounts.google.com` and `api.anthropic.com`; everyone else gets `unlisted: ask` and no rules until Tia reviews the inventory.
 - **Not written yet** (2026-12-18): the file does not exist until Tia runs the seed with `--write`. With no file, listed hosts behave as before and unlisted hosts ask.
 - **A broken file** is never overwritten; while it is broken every request asks (scheduled tasks are denied unlisted sites). Fix it by hand or move it away.
-- **Takes effect** only once the rebuilt Iron front is running (re-run add-iron-proxy setup). Until then the old front still refuses unlisted hosts with 403. The same setup run starts applying the wider Iron dial deny list (section 8; optional `.env` override `NANOCLAW_IRON_UPSTREAM_DENY_CIDRS`, not set today).
+- **Superseded for now (2026-12-19):** with Iron parked, the file takes effect at the cutover to the egress filter in front of OneCLI (see that section), where every host that is not a model host follows the agent's list. The Iron wording follows for the record.
+- **Takes effect** (Iron) only once the rebuilt Iron front is running (re-run add-iron-proxy setup). Until then the old front still refuses unlisted hosts with 403. The same setup run starts applying the wider Iron dial deny list (section 8; optional `.env` override `NANOCLAW_IRON_UPSTREAM_DENY_CIDRS`, not set today).
 
 *Why:* Iron has one principal for the whole install, so per-agent control has to live in NanoClaw. Tia chose per-agent lists, approval cards for unlisted sites, and research mode.
 
@@ -408,10 +540,13 @@ Each entry gives the commit(s) and the reason. Run `git log upstream/main..main`
   4. No rule: an unlisted host follows the agent's `unlisted` mode (ask → card, never → deny); scheduled-task sessions treat unlisted as never. A listed host keeps the old behavior.
   Unlisted hosts never get the coordinator's shortcuts (`NANOCLAW_GATEWAY_READ_ONLY_HOSTS`, `NANOCLAW_GATEWAY_UNCREDENTIALED_READS`). Cards from this policy offer **Allow once / Always allow for this agent / Deny**; "Always allow" approves and adds an allow rule for that host (GET+HEAD for reads, otherwise the request's method, no path). Unanswered still means denied.
   - `ncl permissions` (`list`, `set`, `remove`, `unlisted`, `research grant|revoke|list`) is not a group-scope resource, so only the host and global agents (Ruby) can use it. From an agent, `set`, `remove`, `unlisted` and `research grant` wait for admin approval; reads and `research revoke` (it only narrows) are open. *Why:* no agent may grant itself rules or research mode without Tia.
+  - *(The three Iron entries below are parked, not removed, 2026-12-19: Iron is unselected. The same front and bridge now also run in front of OneCLI; see section 7, "Egress filter in front of OneCLI". The private-address check applies there too. The dial deny list does not: OneCLI has none.)*
   - **Iron front change** (`.claude/skills/add-iron-proxy/front-proxy/main.go`, test `unlisted_test.go`): a host off the global allowlist is no longer refused at the front. If it is a dotted name on HTTPS port 443 (not an IP, not `host.docker.internal`) and the front can resolve it to public addresses only, it goes to NanoClaw's approval like any other request, with front-produced gRPC metadata `x-iron-host-listing: unlisted` (every request now carries `listed` or `unlisted`; clients cannot set it). The approval bridge (`src/gateway-providers/iron-proxy-approval.ts`, same file in the skill's `payload/`) turns that into `audit.unlisted`, rejects malformed values, treats a missing value as listed (an older front never forwards unlisted hosts), and flags an ambiguous raw path as `audit.pathUnsafe`. An approved unlisted request goes to stock Iron like any other: Iron Control's sync sends no top-level `rules`, so stock Iron runs no allowlist of its own (only its loopback/link-local dial deny list). The change rebuilds the Iron image at the next add-iron-proxy setup (the front's files are hashed into the image tag).
   - **Unlisted private-address check** (same files): before an unlisted host goes to approval, the front resolves it and refuses it (403) if the lookup fails or any address is loopback, link-local, private (10/8, 172.16/12, 192.168/16), CGNAT 100.64/10, ULA fc00::/7, unspecified or multicast. Listed hosts are never checked, because the LAN relay names resolve to Docker's 172.x on purpose. *Why:* research mode and cards must never become a way into the home network. It is defense in depth: the backend resolves again at dial time, which the deny list below covers.
   - **Iron dial deny list** (fork patch in `.claude/skills/add-iron-proxy/scripts/setup.ts`, `upstreamDenyCidrArgs`, test `upstream-deny-cidrs.test.ts`): setup starts the proxy with `-e IRON_PROXY_UPSTREAM_DENY_CIDRS=…`, from `NANOCLAW_IRON_UPSTREAM_DENY_CIDRS` in `.env` if set (each entry must be a CIDR, or setup fails), otherwise Iron's own defaults (`169.254.169.254/32`, `fd00:ec2::254/128`, `fd20:ce::254/128`, `127.0.0.0/8`, `::1/128`), the `config.yaml` list (`169.254.0.0/16`, `fe80::/10`, `0.0.0.0/32`, `::/128`) and `10.0.0.0/8`, `192.168.0.0/16`, `100.64.0.0/10`, `fc00::/7`. Iron's env value **replaces** its list (the YAML value and the built-in defaults alike; `internal/config/env.go` sets `UpstreamDenyCIDRs.Set`), so the default repeats every earlier entry and nothing gets weaker. `172.16.0.0/12` is left open on purpose: the Caddy LAN relay and the Docker networks live there, and LAN devices are reached only through the relay names. The `-e` comes after `--env-file`, so it also wins over `proxy.env`. Takes effect the next time setup recreates the proxy. A local model on `host.docker.internal` (Docker Desktop puts it at 192.168.65.x) would be blocked by this list; none is configured today, and `NANOCLAW_IRON_UPSTREAM_DENY_CIDRS` is the override.
   - Agent instructions: `container/skills/iron-proxy-gateway/instructions.md` (and the payload copy) gained one paragraph on site lists, cards and research mode.
+  - **Hardening after review (2026-12-18/19, same files, tests `method_test.go`, `account_test.go`, `agent-permissions*.test.ts`, `iron-proxy-approval.test.ts`):** the front refuses `CONNECT` in any letter case and any method that is not plain upper-case letters inside a tunnel; it marks its own tunnel preflight in metadata, and the bridge accepts that mark on `CONNECT` only; a host with a trailing dot is refused by the front and the bridge, and the rules read `evil.com.` as `evil.com`; the private-address check also covers benchmarking, class E and the IPv6 forms that carry an IPv4 address; and "Always allow" counts as an approval only on a card that offered it (`alwaysAllowOffered`, 2 lines in `src/gateway-approval-coordinator.ts`).
+  - **Egress filter in front of OneCLI (2026-12-19):** provider `onecli-filtered`, the bridge's `egressOnly` mode and the front's `upstream` mode. Files, token mapping, tests, cutover and rollback are in section 7.
   *Why:* Iron has one principal for the whole install, so it cannot tell agents apart; Tia decided per-agent lists, cards instead of 403 for unlisted sites, a three-choice card, and research mode (2026-12-18). Upstream edits to `processGatewayRequest` or `handleGatewayApprovalResponse` must keep the gate call ahead of the shortcuts.
 
 ### Reliability
@@ -447,6 +582,7 @@ Each entry gives the commit(s) and the reason. Run `git log upstream/main..main`
 | `email-organizer`, `finance-organizer`, `jobs-organizer`, `pet-services-organizer`, `drive-backup` | container | Personal organizer workflows and Google Drive backups |
 | `pr-screenshots` | container | Added 2026-12-04. Uploads PR screenshots through the GitHub API to an orphan `screenshots/<head-branch>` branch (with its own `vercel.json` that disables deploys) and prints markdown image lines for the PR body. `cleanup.sh` deletes branches 30 days after their PR merges or closes. Why: ClickUp's storage filled up (`GBUSED_005`), so screenshots couldn't be uploaded there; Ruby's `templates/code-task.md` now uses this skill instead of ClickUp. `visual-pairs.sh` (added 2026-12-10) takes the same shots on `origin/<base>` and the PR branch, md5-checks them against the worker's `--changed`/`--no-change` claim, and prints a table plus a `visual-pairs` block that `pr-verify` re-checks. Why: workers took "before" shots on their own branch (identical pairs) or skipped them, so the evidence was misleading. Since 2026-12-14 it refuses the e2e accounts (`ruby-dev@`, `ruby-dev-2@`, `ruby-dev-onboarded@`): a worker switched one to Spanish while taking screenshots, the app saved it to the account, and CI's English e2e tests failed on dev. |
 | `frontend-engineer` (changed) | container | Stricter visual verification: zero console errors and warnings; desktop light/dark, tablet and mobile-dark screenshots |
+| `onecli-filter-gateway` | container | Added 2026-12-19. Tells an agent behind the egress filter about site lists, cards, refusals and research mode. Reaches agents only when the `onecli-filtered` gateway is selected (section 7) |
 | `add-ha-bridge` | operator | Lets agents run Home Assistant websocket-only commands (registry, repairs, dashboards) through OneCLI |
 | `rtk-check` | operator | Read-only rtk report: wiring, rewrite rate, error rates, measured savings, and commands rtk leaves alone |
 | `pr-verify` | operator | Added 2026-12-05. One command to verify an agent's PR (open, clean merge, required CI, no open threads, forbidden new files, PR-body rules, the repo's own checks), then optionally post the verifier status, squash-merge pinned to the verified head, close issues and close the worker session. After a wave it also has the verifier write the manual test doc (only what changed; one table per feature) before telling the tester. Rules come from the target repo's `.pr-verify.json` on its base branch, so a PR can't change what verifies it. `singleHome` guards fail a PR that adds a building block's pattern outside its home (rule files, test files and the repo's `singleHomeIgnore` globs are never scanned, since they must quote the patterns), and the skill makes the verifier do a compliance review (scope, reuse, siblings, brief) before merging. Why: the verifier's by-hand flow printed screens of output per PR and filled the orchestrator's context; repo-specific parts (PawSavvy's config) live in that repo. Since 2026-12-14 it merges several `visual-pairs` blocks in one PR body (one per `visual-pairs.sh` run), each pair checked against its own block's screenshot branch. Why: a fix-up run added a second block, and the check read two branch names at once and reported every image missing. |

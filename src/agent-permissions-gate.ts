@@ -5,6 +5,9 @@
  * shortcuts, and `recordAlwaysAllow` after a human picks "Always allow".
  *
  * Order for a default (network) request with a destination:
+ *   0. an account-marked request (`audit.account`, set by the bridge from front
+ *      metadata when Authorization carries an `nc-google-<slug>` placeholder) is
+ *      denied: this branch has no account grants, OneCLI owns accounts;
  *   1. model host of the session's provider → existing behavior (approved there);
  *   2. research mode for this session → reads to non-credentialed hosts pass,
  *      credentialed hosts and unlisted writes are denied (a `never` rule still denies);
@@ -156,11 +159,16 @@ async function gate(
     return { decision };
   };
 
-  if (session && (await isModelHost(request, session))) return {};
-
   const group = await getAgentGroup(request.agentGroupId);
   const folder = group?.folder;
   const loaded = loadPermissions();
+
+  // Account-marked requests (front-produced, see the bridge) are refused: the
+  // placeholder they carry means something only to the Iron branch.
+  const account = typeof request.audit?.account === 'string' ? request.audit.account : undefined;
+  if (account !== undefined) return decided('deny', 'account placeholders are not supported', { account });
+
+  if (session && (await isModelHost(request, session))) return {};
   if (loaded.status === 'invalid') {
     log.error('Agent permissions file is invalid; every request asks', { error: loaded.error });
     if (unlisted && isTaskSession(session)) return decided('deny', 'invalid policy, unattended');
@@ -204,17 +212,30 @@ async function gate(
 }
 
 /**
+ * True only for the "Always allow" answer on a card that offered it. The
+ * coordinator approves on this, so the value sent for any other card (an old
+ * card, an approval for another action, a crafted click) is a denial.
+ */
+export function alwaysAllowOffered(approval: Pick<PendingApproval, 'options_json'>, value: string): boolean {
+  if (value !== ALWAYS_ALLOW_VALUE) return false;
+  try {
+    const options = JSON.parse(approval.options_json ?? '[]') as unknown;
+    return (
+      Array.isArray(options) && options.some((o) => (o as { value?: unknown } | null)?.value === ALWAYS_ALLOW_VALUE)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
  * After "Always allow" won the approval claim: add an allow rule for the card's
  * host and method to that agent's list. Only cards that offered the choice
  * count. Errors are logged; the one-time approval already stands.
  */
 export async function recordAlwaysAllow(approval: PendingApproval, value: string): Promise<void> {
-  if (value !== ALWAYS_ALLOW_VALUE) return;
+  if (!alwaysAllowOffered(approval, value)) return;
   try {
-    const offered = (JSON.parse(approval.options_json ?? '[]') as Array<{ value?: string }>).some(
-      (option) => option.value === ALWAYS_ALLOW_VALUE,
-    );
-    if (!offered) return;
     const audit = (JSON.parse(approval.payload).audit ?? {}) as Record<string, unknown>;
     const group = approval.agent_group_id ? await getAgentGroup(approval.agent_group_id) : undefined;
     if (!group || typeof audit.host !== 'string' || typeof audit.method !== 'string') {

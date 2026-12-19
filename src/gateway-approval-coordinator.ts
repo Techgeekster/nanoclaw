@@ -1,5 +1,5 @@
 import { CardTooLongError } from './channels/ask-question.js';
-import { agentPermissionGate, ALWAYS_ALLOW_VALUE, recordAlwaysAllow } from './agent-permissions-gate.js'; // fork: per-agent network permissions
+import { agentPermissionGate, alwaysAllowOffered, recordAlwaysAllow } from './agent-permissions-gate.js'; // fork: per-agent network permissions
 import { gatewayApprovalPresentation } from './gateway-approval-presentation.js';
 import { permitsConfiguredGatewayRead, permitsUncredentialedGatewayRead } from './gateway-read-policy.js';
 import { getContainerConfig } from './db/container-configs.js';
@@ -585,7 +585,7 @@ export async function handleGatewayApprovalResponse(payload: ResponsePayload): P
       return 'ignored';
     }
     const decision: GatewayApprovalDecision =
-      payload.value === 'approve' || payload.value === ALWAYS_ALLOW_VALUE ? 'approve' : 'deny';
+      payload.value === 'approve' || alwaysAllowOffered(approval, payload.value) ? 'approve' : 'deny';
     const claimed = await transitionPendingApprovalStatus(
       approval.approval_id,
       'pending',

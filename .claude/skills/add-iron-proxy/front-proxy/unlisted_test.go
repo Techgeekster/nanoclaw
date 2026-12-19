@@ -181,7 +181,9 @@ func TestUnlistedHostsThatAreNeverAsked(t *testing.T) {
 	}
 }
 
-func TestUnlistedHostResolvingOffTheInternetIsRefused(t *testing.T) {
+// M2 (fork): an unlisted name is looked up only after NanoClaw approved the
+// request, and an approved name that resolves off the internet is still refused.
+func TestUnlistedHostResolvingOffTheInternetIsRefusedAfterApproval(t *testing.T) {
 	for name, addrs := range map[string][]string{
 		"loopback":     {"127.0.0.1"},
 		"loopback6":    {"::1"},
@@ -210,13 +212,52 @@ func TestUnlistedHostResolvingOffTheInternetIsRefused(t *testing.T) {
 			if addrs == nil {
 				table = map[string][]string{}
 			}
-			resolveTo(g, table)
-			if status, _, _ := connectTo(t, g, "rebind.unlisted.test:443"); status != 403 {
+			lookups := resolveTo(g, table)
+			status, conn, reader := connectTo(t, g, "rebind.unlisted.test:443")
+			if status != 200 {
 				t.Fatalf("CONNECT status %d", status)
 			}
-			if len(l.seen) != 0 {
-				t.Fatalf("bridge was asked: %v", l.seen)
+			if lookups.Load() != 0 {
+				t.Fatalf("the CONNECT preflight looked the name up %d times", lookups.Load())
+			}
+			io.WriteString(conn, "GET /page HTTP/1.1\r\nHost: rebind.unlisted.test\r\n\r\n")
+			response, e := http.ReadResponse(reader, &http.Request{Method: "GET"})
+			if e != nil || response.StatusCode != 403 {
+				t.Fatalf("inner request: %v %v", response, e)
+			}
+			if got := l.get("GET rebind.unlisted.test"); len(got) != 1 {
+				t.Fatalf("the request was not put to the bridge first: %v", l.seen)
+			}
+			if lookups.Load() != 1 {
+				t.Fatalf("lookups after approval = %d", lookups.Load())
 			}
 		})
+	}
+}
+
+func TestUnlistedHostIsNeverLookedUpWhenNotApproved(t *testing.T) {
+	l := &listingLog{seen: map[string][]string{}}
+	g, _ := fixture(t, l.bridge(pb.TransformAction_TRANSFORM_ACTION_REJECT), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("refused request reached backend")
+	}))
+	lookups := resolveTo(g, publicDocs)
+	status, conn, reader := connectTo(t, g, "docs.unlisted.test:443")
+	if status != 200 {
+		t.Fatalf("CONNECT status %d", status)
+	}
+	io.WriteString(conn, "GET /page HTTP/1.1\r\nHost: docs.unlisted.test\r\n\r\n")
+	if response, e := http.ReadResponse(reader, &http.Request{Method: "GET"}); e != nil || response.StatusCode != 403 {
+		t.Fatalf("inner request: %v %v", response, e)
+	}
+	// Absolute form on the plain listener too.
+	r := httptest.NewRequest("GET", "https://docs.unlisted.test/page", nil)
+	r.Header.Set("Proxy-Authorization", auth(g, "session-A"))
+	w := httptest.NewRecorder()
+	g.ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Fatalf("absolute form status %d", w.Code)
+	}
+	if lookups.Load() != 0 {
+		t.Fatalf("a name nobody approved was looked up %d times", lookups.Load())
 	}
 }

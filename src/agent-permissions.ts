@@ -39,6 +39,13 @@ export interface PermissionRule {
 
 export interface AgentPolicy {
   unlisted: UnlistedMode;
+  /**
+   * Written by the Iron branch (multi-account Google through Iron). This branch
+   * has no account grants: OneCLI owns accounts, and the gate denies every
+   * account-marked request. The value is kept as read so that a file written
+   * there is not rejected and does not lose the key when this branch saves it.
+   */
+  accounts?: unknown;
   rules: PermissionRule[];
 }
 
@@ -149,7 +156,11 @@ export function parsePermissions(value: unknown): PermissionsFile {
     const unlisted = a.unlisted ?? 'ask';
     if (unlisted !== 'ask' && unlisted !== 'never') throw new Error(`agent ${folder}: unlisted must be ask or never`);
     if (a.rules !== undefined && !Array.isArray(a.rules)) throw new Error(`agent ${folder}: rules must be a list`);
-    agents[folder] = { unlisted, rules: ((a.rules as unknown[]) ?? []).map(normalizeRule) };
+    agents[folder] = {
+      unlisted,
+      rules: ((a.rules as unknown[]) ?? []).map(normalizeRule),
+      ...(a.accounts === undefined ? {} : { accounts: a.accounts }),
+    };
   }
   const researchRaw = v.research ?? [];
   if (!Array.isArray(researchRaw)) throw new Error('research must be a list');
@@ -255,9 +266,17 @@ export function activeResearch(
   return data.research.find((g) => g.sessionId === sessionId && Date.parse(g.expiresAt) > now.getTime());
 }
 
-/** Request host as rules see it: lower-case, without the default HTTPS port. */
+/**
+ * Request host as rules see it: lower-case, without the default HTTPS port and
+ * without trailing dots ("evil.com." is evil.com to DNS, so it is to the rules;
+ * the front and the bridge refuse the dotted form before it gets here).
+ */
 export function requestHost(raw: string): string {
-  return raw.trim().toLowerCase().replace(/:443$/, '');
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/:443$/, '')
+    .replace(/\.+(?=$|:\d+$)/, '');
 }
 
 function hostScore(pattern: string, host: string): number {
