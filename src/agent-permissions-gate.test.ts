@@ -353,6 +353,93 @@ describe('research mode', () => {
   });
 });
 
+describe('unlisted: read', () => {
+  /** Expects a card for this request, then stops the coordinator (which denies it). */
+  async function expectCard(
+    pending: Promise<string>,
+    coordinator: { stopGatewayApprovalCoordinator(): Promise<void> },
+  ) {
+    const shown = await card();
+    expect(shown.options.map((o) => o.value)).toContain('always_allow');
+    await coordinator.stopGatewayApprovalCoordinator();
+    expect(await pending).toBe('deny');
+  }
+
+  it('allows a plain read to an unlisted host with no credential, with no card', async () => {
+    policy({ agents: { robert: { unlisted: 'read', rules: [] } } });
+    await start();
+    expect(await decide(request('news.example.org', 'GET', { unlisted: true }))).toBe('approve');
+    expect(await decide(request('news.example.org', 'HEAD', { unlisted: true }))).toBe('approve');
+    expect(delivered).toHaveLength(0);
+  });
+
+  it('asks for a write to an unlisted host', async () => {
+    policy({ agents: { robert: { unlisted: 'read', rules: [] } } });
+    const coordinator = await start();
+    await expectCard(decide(request('news.example.org', 'POST', { unlisted: true })), coordinator);
+  });
+
+  it('asks for a GET with a body or upgrade (sendsPayload not false)', async () => {
+    policy({ agents: { robert: { unlisted: 'read', rules: [] } } });
+    const coordinator = await start();
+    const r = request('news.example.org', 'GET', { unlisted: true });
+    r.destination!.sendsPayload = true;
+    await expectCard(decide(r), coordinator);
+  });
+
+  it('asks for a read to a credentialed host, never approves it', async () => {
+    credentialHosts = ['mail.example.org'];
+    policy({ agents: { robert: { unlisted: 'read', rules: [] } } });
+    const coordinator = await start();
+    await expectCard(decide(request('mail.example.org', 'GET', { unlisted: true })), coordinator);
+  });
+
+  it('asks when the credential check fails', async () => {
+    policy({ agents: { robert: { unlisted: 'read', rules: [] } } });
+    const gateway = provider();
+    gateway.approvals.credentialScope = async () => {
+      throw new Error('OneCLI down');
+    };
+    const coordinator = await import('./gateway-approval-coordinator.js');
+    await coordinator.startGatewayApprovalCoordinator(gateway, delivery, vi.fn(), { timeoutMs: 5_000 });
+    await expectCard(decide(request('news.example.org', 'GET', { unlisted: true })), coordinator);
+  });
+
+  it('allows reads in scheduled-task sessions but refuses writes and credentialed reads there', async () => {
+    credentialHosts = ['mail.example.org'];
+    policy({ agents: { robert: { unlisted: 'read', rules: [] } } });
+    await start();
+    const task = { unlisted: true, session: 'task-session' };
+    expect(await decide(request('news.example.org', 'GET', task))).toBe('approve');
+    expect(await decide(request('news.example.org', 'POST', task))).toBe('deny');
+    expect(await decide(request('mail.example.org', 'GET', task))).toBe('deny');
+    expect(delivered).toHaveLength(0);
+  });
+
+  it('does not auto-approve local-network names', async () => {
+    policy({ agents: { robert: { unlisted: 'read', rules: [] } } });
+    const coordinator = await start();
+    await expectCard(decide(request('router.home.lan', 'GET', { unlisted: true })), coordinator);
+  });
+
+  it('lets explicit rules win: never denies a read, ask shows a card', async () => {
+    policy({
+      agents: {
+        robert: {
+          unlisted: 'read',
+          rules: [
+            { host: 'blocked.example.org', methods: ['*'], level: 'never' },
+            { host: 'asked.example.org', methods: ['*'], level: 'ask' },
+          ],
+        },
+      },
+    });
+    const coordinator = await start();
+    expect(await decide(request('blocked.example.org', 'GET', { unlisted: true }))).toBe('deny');
+    await expectCard(decide(request('asked.example.org', 'GET', { unlisted: true })), coordinator);
+  });
+});
+
 describe('account placeholders', () => {
   it('denies every account-marked request, even on an allowed host; unmarked requests are unaffected', async () => {
     const rules = [{ host: 'gmailmcp.googleapis.com', methods: ['*'], level: 'allow' as const }];

@@ -24,7 +24,9 @@ import path from 'node:path';
 import { DATA_DIR } from './config.js';
 
 export type PermissionLevel = 'allow' | 'ask' | 'never';
-export type UnlistedMode = 'ask' | 'never';
+/** ask: a card. never: denied. read: research-style reads to uncredentialed hosts pass, anything else asks. */
+export type UnlistedMode = 'ask' | 'never' | 'read';
+export const UNLISTED_MODES: readonly UnlistedMode[] = ['ask', 'never', 'read'];
 
 export interface PermissionRule {
   /** Exact host ("api.example.com") or "*.example.com" (subdomains only, like the front's allowlist). */
@@ -154,10 +156,11 @@ export function parsePermissions(value: unknown): PermissionsFile {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`agent ${folder} must be an object`);
     const a = raw as Record<string, unknown>;
     const unlisted = a.unlisted ?? 'ask';
-    if (unlisted !== 'ask' && unlisted !== 'never') throw new Error(`agent ${folder}: unlisted must be ask or never`);
+    if (!UNLISTED_MODES.includes(unlisted as UnlistedMode))
+      throw new Error(`agent ${folder}: unlisted must be one of ${UNLISTED_MODES.join(', ')}`);
     if (a.rules !== undefined && !Array.isArray(a.rules)) throw new Error(`agent ${folder}: rules must be a list`);
     agents[folder] = {
-      unlisted,
+      unlisted: unlisted as UnlistedMode,
       rules: ((a.rules as unknown[]) ?? []).map(normalizeRule),
       ...(a.accounts === undefined ? {} : { accounts: a.accounts }),
     };

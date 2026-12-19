@@ -127,6 +127,11 @@ describe('policy file', () => {
     expect(fs.readFileSync(file, 'utf8')).toContain('sometimes');
   });
 
+  it('accepts the three unlisted modes', () => {
+    for (const unlisted of ['ask', 'never', 'read'] as const)
+      expect(parsePermissions({ version: 1, agents: { robert: { unlisted } } }).agents.robert.unlisted).toBe(unlisted);
+  });
+
   it('replaces a rule with the same host, path and methods, and removes by host and path', () => {
     const data = emptyPermissions();
     upsertRule(data, 'a', { host: 'x.example.com', methods: 'get,head', level: 'ask' });

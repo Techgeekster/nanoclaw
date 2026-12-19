@@ -23,10 +23,12 @@ import {
   removeRules,
   RESEARCH_DEFAULT_HOURS,
   RESEARCH_MAX_HOURS,
+  UNLISTED_MODES,
   updatePermissions,
   upsertRule,
   validateFolder,
   type PermissionsFile,
+  type UnlistedMode,
 } from '../../agent-permissions.js';
 import { formatLocalTime } from '../../timezone.js';
 import { registerResource } from '../crud.js';
@@ -52,7 +54,7 @@ registerResource({
   table: 'agent_permissions',
   description:
     'Per-agent network permissions: which sites each agent may reach (allow), must ask about (ask) or may never reach (never), ' +
-    'what happens for sites off the global allowlist (unlisted: ask or never), and time-boxed research mode for one session.',
+    'what happens for sites off the global allowlist (unlisted: ask, never or read), and time-boxed research mode for one session.',
   idColumn: 'agent',
   columns: [],
   operations: {},
@@ -115,15 +117,17 @@ registerResource({
     unlisted: {
       access: 'approval',
       description:
-        'What happens when this agent reaches a site off the global allowlist with no rule: ask (approval card) or never. ' +
-        'Scheduled-task sessions always treat unlisted sites as never unless research mode is on.',
+        'What happens when this agent reaches a site off the global allowlist with no rule: ask (approval card), never, ' +
+        'or read (plain GET/HEAD reads to sites with no credential pass without a card, in every session; ' +
+        'anything else, and any read to a site with a credential, asks as in ask). ' +
+        'In ask and read mode, scheduled-task sessions refuse whatever would need a card.',
       args: [
         { name: 'agent', type: 'string', required: true, description: 'Agent group folder.' },
-        { name: 'mode', type: 'string', required: true, enum: ['ask', 'never'], description: 'ask or never.' },
+        { name: 'mode', type: 'string', required: true, enum: [...UNLISTED_MODES], description: 'ask, never or read.' },
       ],
       handler: async (args) => {
         const folder = await knownFolder(args.agent);
-        const mode = args.mode as 'ask' | 'never';
+        const mode = args.mode as UnlistedMode;
         updatePermissions((data) => {
           (data.agents[folder] ??= { unlisted: 'ask', rules: [] }).unlisted = mode;
         });

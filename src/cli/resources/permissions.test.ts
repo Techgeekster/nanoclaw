@@ -103,6 +103,17 @@ describe('ncl permissions (host)', () => {
     expect(loaded.status === 'ok' && loaded.file.agents.robert.unlisted).toBe('never');
   });
 
+  it('sets read mode and rejects unknown modes', async () => {
+    expect((await run('permissions-unlisted', { agent: 'robert', mode: 'read' })).ok).toBe(true);
+    const loaded = loadPermissions();
+    expect(loaded.status === 'ok' && loaded.file.agents.robert.unlisted).toBe('read');
+    const list = await run('permissions-list', { agent: 'robert' });
+    expect(list.ok && (list.data as { agents: Record<string, { unlisted: string }> }).agents.robert.unlisted).toBe(
+      'read',
+    );
+    expect((await run('permissions-unlisted', { agent: 'robert', mode: 'sometimes' })).ok).toBe(false);
+  });
+
   it('grants, lists and revokes research mode within the limits', async () => {
     expect((await run('permissions-research-grant', { session: 'sess-1', hours: 9, topic: 't' })).ok).toBe(false);
     expect((await run('permissions-research-grant', { session: 'missing', topic: 't' })).ok).toBe(false);

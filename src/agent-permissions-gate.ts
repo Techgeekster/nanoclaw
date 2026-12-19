@@ -12,7 +12,10 @@
  *   2. research mode for this session → reads to non-credentialed hosts pass,
  *      credentialed hosts and unlisted writes are denied (a `never` rule still denies);
  *   3. most specific rule: allow → approve, never → deny, ask → card (no shortcuts);
- *   4. no rule: unlisted host → the agent's `unlisted` mode (task sessions: never);
+ *   4. no rule: unlisted host → the agent's `unlisted` mode: never → deny; read →
+ *      a research-style read (same check as step 2) to a host with no credential
+ *      passes, task sessions included, and anything else falls to ask; ask → a
+ *      card (task sessions: deny);
  *      listed host → existing behavior, with "Always allow" on the card.
  * Unlisted hosts never reach the coordinator's shortcuts (configured read hosts,
  * uncredentialed reads): they end here as approve, deny or a card.
@@ -80,6 +83,20 @@ function publicName(raw: string): boolean {
   return !host.includes(':') && !PRIVATE_SUFFIXES.some((suffix) => host.endsWith(suffix));
 }
 
+/**
+ * The read research mode and `unlisted: read` skip cards for: exactly GET or
+ * HEAD, adapter-attested no body and no protocol upgrade (`sendsPayload` false),
+ * to a public name. Account-marked requests are denied before this is asked.
+ * Callers still need `hostHasCredential` to be false before approving.
+ */
+function researchStyleRead(destination: NonNullable<GatewayApprovalRequest['destination']>): boolean {
+  return (
+    (destination.method === 'GET' || destination.method === 'HEAD') &&
+    destination.sendsPayload === false &&
+    publicName(destination.host)
+  );
+}
+
 function isTaskSession(session: Session | undefined): boolean {
   const thread = session?.thread_id ?? '';
   return thread === 'system:tasks' || thread.startsWith('system:tasks:');
@@ -140,6 +157,7 @@ async function gate(
   // Only the Iron bridge sets this, from front-produced gRPC metadata.
   const unlisted = request.audit?.unlisted === true;
   const read = (destination.method === 'GET' || destination.method === 'HEAD') && destination.sendsPayload === false;
+  const pureRead = researchStyleRead(destination);
   const decided = (
     decision: 'approve' | 'deny',
     why: string,
@@ -193,7 +211,7 @@ async function gate(
     if (match.rule?.level === 'never') return decided('deny', 'never rule', { research: true });
     if (await hostHasCredential(credentialScope, destination.host))
       return decided('deny', 'credentialed host in research mode');
-    if (read && publicName(destination.host)) return decided('approve', 'research read');
+    if (pureRead) return decided('approve', 'research read');
     if (unlisted && !read) return decided('deny', 'unlisted write in research mode');
     // A local-network name, or a write to a listed uncredentialed host: the normal rules below decide.
   }
@@ -205,6 +223,10 @@ async function gate(
   if (level === 'ask' || level === 'allow' || match.skippedPathRules) return { cardOnly: true, options };
   if (unlisted) {
     if (policy.unlisted === 'never') return decided('deny', 'unlisted');
+    // Read mode: the research-mode read check, standing. A credentialed host, or
+    // a credential check that fails, falls through to ask; it is never approved.
+    if (policy.unlisted === 'read' && pureRead && !(await hostHasCredential(credentialScope, destination.host)))
+      return decided('approve', 'unlisted read');
     if (isTaskSession(session)) return decided('deny', 'unlisted, unattended');
     return { cardOnly: true, options };
   }
