@@ -93,6 +93,7 @@ import {
 import type { AgentGroup, Session } from './types.js';
 import { usageMonitorContainerEnv } from './provider-usage-config.js';
 import { applyProviderFallbackAtSpawn, providerFallbackContainerEnv } from './provider-fallback-core.js'; // fork: provider fallback
+import { claudeConnectorGroups, syncConnectorLoginFile, withoutEnvToken } from './claude-connectors.js'; // fork: Claude connectors
 
 /**
  * Docker defaults /dev/shm to 64m, which silently short-writes past that size.
@@ -1194,6 +1195,7 @@ export async function buildMounts(
 
   const groupDir = path.resolve(GROUPS_DIR, agentGroup.folder);
   const claudeDir = path.join(DATA_DIR, 'v2-sessions', agentGroup.id, '.claude-shared');
+  if (provider === 'claude') syncConnectorLoginFile(claudeDir, agentGroup.folder); // fork: Claude connectors
   const sessDir = sessionDir(agentGroup.id, session.id);
   const projectDocument = contract?.projectDocument;
   let lateProjectDocumentMount: VolumeMount | undefined;
@@ -1451,10 +1453,12 @@ export function composeSessionSpec(input: ComposeSessionSpecInput): SessionSpec 
   // The model provider's contribution fills first, the gateway's second — a
   // gateway wins a key collision, the override the old raw-argv append got
   // from Docker's last-wins rule.
-  const contributedEnv: Record<string, string> = {
+  let contributedEnv: Record<string, string> = {
     ...(contribution.env ?? {}),
     ...(gateway.env ?? {}),
   };
+  // fork: Claude connectors — the login file (syncConnectorLoginFile) replaces the env token.
+  if (claudeConnectorGroups().has(agentGroup.folder)) contributedEnv = withoutEnvToken(contributedEnv);
 
   const hostUid = process.getuid?.();
   const hostGid = process.getgid?.();
