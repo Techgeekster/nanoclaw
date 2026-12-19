@@ -413,7 +413,7 @@ Before the review:
 - The proposed site lists are at `data/session-materials/onecli-filter/agent-permissions.proposed.json`, drafted from about one day of inventory plus known needs, for Tia to review.
 - Steps 1, 5, 6 and the first part of 7 are scripted in `~/.local/share/nanoclaw-onecli-filter/cutover.sh`, outside git. The script installs the lists if `data/agent-permissions.json` is absent, flips `.env`, builds, stamps and restarts.
 - `rollback.sh` sits next to it.
-- The parked Iron-only systemd units (`fork-google-accounts.service`, `fork-google-accounts-check.timer`, `nanoclaw-github-app-token.timer`) still point at scripts that exist only on `iron-proxy-switch`. They now fail harmlessly until disabled.
+- The parked Iron-only systemd units (`fork-google-accounts.service`, `fork-google-accounts-check.timer`, `nanoclaw-github-app-token.timer`) were stopped and disabled on 2026-12-19 (their scripts exist only on `iron-proxy-switch`; unit files remain in `~/.config/systemd/user/`).
 
 Expected downtime: one host restart (about a minute). Every running agent container is stopped at that restart and comes back on its next message, so work in progress is lost. Pick a quiet moment.
 
