@@ -24,6 +24,9 @@ PORT="${VP_PORT:-4200}"
 ORIGIN="http://localhost:$PORT"
 START_CMD="${VP_START_CMD:-npx nx serve pawsavvy-app --output-style=stream}"  # stream: without it Nx hides the build log when not on a terminal
 SUPABASE_REF="${VP_SUPABASE_REF:-qetndunciphzevjoyjnw}"
+# Admin calls go to the LAN relay alias, where the gateway injects the secret key; the real
+# project host gets no key from the gateway, so the browser keeps the app's own key (2026-12-19).
+SUPABASE_ADMIN_HOST="${VP_SUPABASE_ADMIN_HOST:-supabase-dev-admin.home.lan}"
 PROD_REF="${VP_PROD_REF:-woausabajqojpwpyqhrq}"
 ALLOWED_USERS="${VP_ALLOWED_USERS:-}"  # empty = any ruby-dev-<name>@pawsavvy.net except the e2e accounts
 UPLOAD_SH="${VP_UPLOAD_SH:-$HERE/upload.sh}"
@@ -441,7 +444,7 @@ ensure_user() { # $1 = email or ""; signs in with a one-time link (ui-login-test
   ab eval 'localStorage.clear();sessionStorage.clear();true' || return 1
   if [ -z "$1" ]; then CUR_USER=""; return 0; fi
   local link keys
-  link=$(curl -s --max-time 30 -X POST "https://$SUPABASE_REF.supabase.co/auth/v1/admin/generate_link" \
+  link=$(curl -s --max-time 30 -X POST "https://$SUPABASE_ADMIN_HOST/auth/v1/admin/generate_link" \
     -H "apikey: placeholder" -H "Content-Type: application/json" \
     -d "$(jq -cn --arg e "$1" --arg r "$ORIGIN/" '{type:"magiclink",email:$e,redirect_to:$r}')" | jq -r '.action_link // empty')
   [ -n "$link" ] || { note "generate_link for $1 was rejected (gateway or project problem; not retrying)"; return 1; }

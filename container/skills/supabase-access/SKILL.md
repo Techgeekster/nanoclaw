@@ -54,8 +54,15 @@ identify the environment, e.g. `Supabase Api Development` and
 - name contains **Production** / prod → **prod** (only when explicitly asked)
 
 The secret's `hostPattern` is the project host for that environment
-(`<project-ref>.supabase.co`). That host is the base URL you call:
-`https://<hostPattern>`.
+(`<project-ref>.supabase.co`), or for dev a LAN relay alias
+(`supabase-dev-admin.home.lan`) that forwards to the dev project. That host is
+the base URL you call: `https://<hostPattern>`.
+
+**Why dev uses an alias:** the gateway injects the secret key only on the
+alias, never on the real `<project-ref>.supabase.co` host. A browser in your
+container (Playwright, screenshots) talks to the real host with the app's own
+key, like a real user. Never point a browser or the app at the alias, and
+never make admin calls to the real dev host (they get no key there).
 
 Stop and ask the user (don't guess) if: no Supabase secret is listed, the
 names don't clearly identify dev vs prod, more than one secret matches the
