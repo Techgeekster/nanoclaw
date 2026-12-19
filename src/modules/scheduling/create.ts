@@ -148,10 +148,20 @@ export function prepareScheduledTask(input: {
 export async function createScheduledTask(
   agentGroupId: string,
   task: PreparedScheduledTask,
-  options?: { status?: 'pending' | 'paused'; originSessionId?: string | null },
+  options?: {
+    status?: 'pending' | 'paused';
+    originSessionId?: string | null;
+    /**
+     * Fork (self-wake): run the task inside this existing session — e.g. the
+     * agent's own chat session — instead of a fresh isolated task session, so
+     * each fire wakes the agent with its full conversation context. The caller
+     * must have checked the session belongs to `agentGroupId` and is active.
+     */
+    targetSession?: { id: string; agent_group_id: string };
+  },
 ): Promise<{ session: { id: string; agent_group_id: string }; row: ScheduledTaskRow }> {
   const id = makeTaskId(task.name);
-  const { session } = await resolveTaskSession(agentGroupId, id);
+  const session = options?.targetSession ?? (await resolveTaskSession(agentGroupId, id)).session;
 
   const row = await withMailboxSession(agentGroupId, session.id, async (db) => {
     await db.insertTask({

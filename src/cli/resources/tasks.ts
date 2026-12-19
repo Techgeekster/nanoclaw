@@ -7,6 +7,7 @@ import {
   findTaskSessions,
   getActiveSessions,
   getSession,
+  getSessionsByAgentGroup,
   isTaskThread,
   taskThreadId,
   TASKS_SYSTEM_THREAD_ID,
@@ -92,7 +93,12 @@ async function selectedSessions(
   const group = groupArg(args, ctx);
   if (group) {
     // One session per live task series — the loops below already fan out across them.
-    return (await findTaskSessions(group, includeClosed)).map((s) => ({
+    // Fork (self-wake): plus the group's active chat sessions, which may hold
+    // tasks created with --in-session.
+    const chats = (await getSessionsByAgentGroup(group)).filter(
+      (s) => s.status === 'active' && !isTaskThread(s.thread_id),
+    );
+    return [...(await findTaskSessions(group, includeClosed)), ...chats].map((s) => ({
       id: s.id,
       agent_group_id: s.agent_group_id,
     }));
@@ -171,8 +177,35 @@ async function createTask(args: Record<string, unknown>, ctx: CallerContext) {
   });
   const { session, row } = await createScheduledTask(group, prepared, {
     originSessionId: ctx.caller === 'agent' ? ctx.sessionId : null,
+    targetSession: await inSessionTarget(args, ctx, group),
   });
   return toOutput(session, row);
+}
+
+/**
+ * Fork (self-wake): resolve --in-session. `self` (agents only) is the calling
+ * session; otherwise a session id of the same group. Only an active
+ * non-task session qualifies — task sessions already get one per series.
+ */
+async function inSessionTarget(
+  args: Record<string, unknown>,
+  ctx: CallerContext,
+  group: string,
+): Promise<{ id: string; agent_group_id: string } | undefined> {
+  const raw = str(args.in_session);
+  if (!raw) return undefined;
+  let id = raw;
+  if (raw === 'self') {
+    if (ctx.caller !== 'agent' || !ctx.sessionId)
+      throw new Error('--in-session self works only inside an agent session');
+    id = ctx.sessionId;
+  }
+  const session = await getSession(id);
+  if (!session || session.agent_group_id !== group) throw new Error(`session not found: ${id}`);
+  if (session.status !== 'active' || isTaskThread(session.thread_id)) {
+    throw new Error(`--in-session needs an active chat session: ${id}`);
+  }
+  return { id: session.id, agent_group_id: session.agent_group_id };
 }
 
 /**
@@ -555,8 +588,15 @@ registerResource({
           type: 'string',
           description: 'Agent group id (host callers; auto-filled to your own group inside a container).',
         },
+        {
+          name: 'in_session',
+          type: 'string',
+          description:
+            'Run the task inside an existing chat session instead of a fresh task session: `self` (your own chat session, from inside a container) or a chat session id. Each fire wakes that session with its full context; the task text arrives as a turn, and you post with send_message. Pair a frequent --recurrence with a --script gate so quiet fires cost nothing. Omit --model: the session keeps its own model.',
+        },
       ],
       examples: [
+        `# Self-wake — tick your own chat session every 10 minutes, only when the gate finds work:\nncl tasks create --name tick --in-session self --recurrence "*/10 * * * *" \\\n  --prompt "Tick: act on the gate data" --script "bash /workspace/agent/scripts/tick-gate.sh"`,
         `# Recurring — --recurrence alone is enough; the first run comes off the cron grid:\nncl tasks create --name "sales briefing" --prompt "Send the weekday sales briefing" --recurrence "0 9 * * 1-5"`,
         `# One-shot — --process-after required (UTC, offset, or naive-local in the instance TZ):\nncl tasks create --name "ping" --prompt "Remind me to call Dana" --process-after "tomorrow 18:00"`,
         `# Monitor — script gates the run; the agent wakes only when something matters:\nncl tasks create --name "alert watch" --recurrence "*/15 * * * *" \\\n  --prompt "Investigate the alerts in the script data and notify me if serious" \\\n  --script 'c=$(curl -sf https://example.com/api/alerts | jq length) || exit 0\necho "{\\"wakeAgent\\": $([ "$c" -gt 0 ] && echo true || echo false), \\"data\\": {\\"alerts\\": $c}}"'`,

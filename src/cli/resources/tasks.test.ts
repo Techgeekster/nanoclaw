@@ -126,6 +126,64 @@ describe('tasks CLI resource', () => {
     systemDb.close();
   });
 
+  it('--in-session self puts the task in the caller chat session and list/cancel find it', async () => {
+    const resp = await dispatch(
+      {
+        id: 'req-self',
+        command: 'tasks-create',
+        args: { name: 'tick', prompt: 'tick', recurrence: '*/10 * * * *', script: 'echo x', in_session: 'self' },
+      },
+      agentCtx(),
+    );
+    expect(resp.ok).toBe(true);
+    if (!resp.ok) return;
+    const created = resp.data as { series_id: string; session_id: string };
+    expect(created.session_id).toBe('chat-1');
+    expect((await getSessionsByAgentGroup('ag-1')).length).toBe(1); // no task session made
+
+    const chatDb = new Database(inboundDbPath('ag-1', 'chat-1'), { readonly: true });
+    expect(chatDb.prepare("SELECT COUNT(*) AS count FROM messages_in WHERE kind = 'task'").get()).toEqual({
+      count: 1,
+    });
+    chatDb.close();
+
+    const list = await dispatch({ id: 'req-l', command: 'tasks-list', args: {} }, agentCtx());
+    expect(list.ok && (list.data as { series_id: string }[]).map((r) => r.series_id)).toEqual([created.series_id]);
+    const cancel = await dispatch(
+      { id: 'req-c', command: 'tasks-cancel', args: { id: created.series_id } },
+      agentCtx(),
+    );
+    expect(cancel.ok).toBe(true);
+  });
+
+  it('--in-session refuses another group session and task sessions', async () => {
+    const other = await dispatch(
+      {
+        id: 'req-o',
+        command: 'tasks-create',
+        args: { prompt: 'x', process_after: '2026-01-15T09:00:00Z', in_session: 'chat-2' },
+      },
+      agentCtx(),
+    );
+    expect(other.ok).toBe(false);
+
+    const first = await dispatch(
+      { id: 'req-t', command: 'tasks-create', args: { prompt: 'x', process_after: '2026-01-15T09:00:00Z' } },
+      agentCtx(),
+    );
+    if (!first.ok) throw new Error('setup failed');
+    const taskSession = (first.data as { session_id: string }).session_id;
+    const intoTask = await dispatch(
+      {
+        id: 'req-t2',
+        command: 'tasks-create',
+        args: { prompt: 'x', process_after: '2026-01-15T09:00:00Z', in_session: taskSession },
+      },
+      agentCtx(),
+    );
+    expect(intoTask.ok).toBe(false);
+  });
+
   it('tasks-list attaches a server-rendered human table (so the container agent gets it too)', async () => {
     await dispatch(
       {

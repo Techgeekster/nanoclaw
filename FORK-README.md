@@ -533,6 +533,7 @@ Each entry gives the commit(s) and the reason. Run `git log upstream/main..main`
 - **Task posts stay in the originating thread** (`7b0e939e`, `9c0d4151`). The host follows the chain of task creators back to the original conversation. *Why:* PR monitors and workers were posting into the main channel.
 - **Task posts are labelled with the task name** (`ad7ee692`). *Why:* they used the same bot name as the agent and looked like the agent talking.
 - **Per-task model** with `--model` (`57dd8631`). *Why:* cheap jobs shouldn't run on the group's (Opus) model.
+- **Self-wake: tasks inside a chat session** (2026-12-19). `ncl tasks create --in-session self` (agent) or `--in-session <session id>` (host) puts the task in an existing chat session, not a fresh task session. Each fire wakes that session with its whole conversation. `tasks list` and `cancel` for a group now also look in its active chat sessions. Files: `src/modules/scheduling/create.ts` and `src/cli/resources/tasks.ts`. *Why:* recurring tasks always ran in fresh, narrow sessions, so overnight Pawsie's "orchestrator" was a checker without its context. On Dec 19 that meant hours of passive holds and wasted CI. Pair this with a `--script` gate so quiet fires cost no tokens.
 
 ### Models and approvals
 - **Sub-agents default to Sonnet**, and an agent can choose a sub-agent's model (`59644229`, `7f465036`).
