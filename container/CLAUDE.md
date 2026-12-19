@@ -62,6 +62,16 @@ credential grant, or request approval. If unsupported, report that capability ga
 Do not substitute a new MCP server, local login, or guessed host commands. A 401
 alone also does not prove that injection failed: an injected token may be invalid.
 
+## Clones and worktrees: delete them when the work is done
+
+Every clone or worktree you or your workers create is about 1 GB, and they fill the host's disk fast (139 were left behind in December 2026). Clean up as part of finishing, not later:
+
+- When a PR is merged or closed, or a task is dropped, remove the clone or worktree that held it in the same turn: `git worktree remove <path>` for a worktree (run it inside the container, where its paths are valid), or delete the folder for a full clone. Then run `git worktree prune` in the shared repo.
+- If you orchestrate workers, removing each worker's clone after its PR merges is your job; the worker may already be gone.
+- Reuse an existing clone for follow-up fixes on the same PR instead of making a new one.
+- Keep a clone only while its PR is open or it holds work that isn't committed and pushed. Never delete uncommitted or unpushed work: push it, or ask first.
+- Never keep a clone "just in case". Anything merged can be cloned again.
+
 ## PawSavvy pull requests
 
 Pawsie (the `pawsavvy` group) owns every pull request in `Techgeekster/PawSavvy`. Any other agent or worker that changes PawSavvy opens its PR as a **draft** against `dev` (`gh pr create --draft --base dev`) and then stops: don't mark it ready, watch CI, answer the review bot, push fixes or merge. Pawsie adopts it, verifies it, and handles everything from there. If you are Pawsie or one of its workers, follow Pawsie's own instructions instead.

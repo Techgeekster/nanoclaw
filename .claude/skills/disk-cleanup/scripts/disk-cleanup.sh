@@ -87,25 +87,28 @@ fi
 # ---- 2. Worker clones -----------------------------------------------------
 # Worker clones are git worktrees of groups/dm-with-tia/repos/* (their .git file
 # points at the container path /workspace/agent/...) or full clones.
-clone_git() { # clone-dir -> prints GIT_DIR to use, empty if unknown
+clone_git() { # clone-dir group-dir -> prints GIT_DIR to use, empty if unknown
   local d="$1"
   if [ -d "$d/.git" ]; then echo "$d/.git"; return; fi
   if [ -f "$d/.git" ]; then
     local gd; gd=$(sed -n 's/^gitdir: //p' "$d/.git")
-    gd="${gd/#\/workspace\/agent/$GROUP_DIR}"
+    gd="${gd/#\/workspace\/agent/$2}"
     [ -d "$gd" ] && echo "$gd"
   fi
 }
 
 IDLE_CUTOFF=$(date -d "-$CLONE_IDLE_DAYS days" -Is)
-if [ -d "$CLONES" ]; then
+# Every agent group's clones/ (fork, 2026-12-19: Pawsie's were never swept).
+for gdir in "$ROOT"/groups/*/; do
+  gdir="${gdir%/}"; CLONES="$gdir/clones"
+  [ -d "$CLONES" ] || continue
   for d in "$CLONES"/*/; do
     d="${d%/}"; name=$(basename "$d")
     recent=$(/usr/bin/find "$d" -mindepth 1 \( -name node_modules -o -name .git \) -prune -o -newermt "$IDLE_CUTOFF" -print -quit 2>/dev/null) \
       || { skipped+=("clone $name: could not check recent activity"); continue; }
     [ -n "$recent" ] && continue # in use or recently used
 
-    gd=$(clone_git "$d")
+    gd=$(clone_git "$d" "$gdir")
     if [ -z "$gd" ]; then skipped+=("clone $name: not a readable git checkout"); continue; fi
     g() { GIT_DIR="$gd" GIT_WORK_TREE="$d" git -c safe.directory='*' "$@"; }
 
@@ -113,7 +116,19 @@ if [ -d "$CLONES" ]; then
       skipped+=("clone $name: git status failed"); continue
     fi
     if [ -n "$dirty" ]; then skipped+=("clone $name: uncommitted changes"); continue; fi
-    if [ -n "$(g stash list 2>/dev/null)" ]; then skipped+=("clone $name: has a stash"); continue; fi
+    # Worktrees share one stash list with their repo, so only a stash made on
+    # this clone's own branch (or, when detached, on its HEAD) counts.
+    head=$(g rev-parse HEAD 2>/dev/null); branch=$(g symbolic-ref -q --short HEAD 2>/dev/null)
+    own_stash=0
+    while IFS=$'\t' read -r sref subj; do
+      [ -n "$sref" ] || continue
+      base=$(g rev-parse "$sref^1" 2>/dev/null)
+      if [ -n "$branch" ]; then
+        case "$subj" in "WIP on $branch:"*|"On $branch:"*) own_stash=1 ;; esac
+      elif [ "$base" = "$head" ]; then own_stash=1; fi
+      [ "$own_stash" = 1 ] && break
+    done < <(g stash list --format='%gd%x09%gs' 2>/dev/null)
+    if [ "$own_stash" = 1 ]; then skipped+=("clone $name: has a stash on its branch"); continue; fi
 
     if [ -f "$d/.git" ]; then
       # Worktree: branch commits live in the shared repo. Only a detached HEAD
@@ -126,11 +141,11 @@ if [ -d "$CLONES" ]; then
       skipped+=("clone $name: commits not pushed anywhere (${only_here})"); continue
     fi
 
-    remove_path "$d" "worker clone $name"
+    remove_path "$d" "worker clone $(basename "$gdir")/$name"
     # Drop the worktree's admin entry too (what `git worktree prune` would do).
     case "$gd" in */.git/worktrees/*) [ "$DRY_RUN" = 0 ] && rm -rf -- "$gd" ;; esac
   done
-fi
+done
 
 # ---- 3. Docker --------------------------------------------------------------
 docker_note=""

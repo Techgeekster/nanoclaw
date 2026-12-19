@@ -12,10 +12,10 @@ Fork-only (see `FORK-README.md`, section 7). Background: on 2026-12-12 the Windo
 | Item | Removed when | Kept when |
 |---|---|---|
 | Update snapshot | finished (`phase: complete`) and not the newest, or the newest is over 14 days old | the update is not finished, or it is the newest and under 14 days old (rollback point) |
-| Worker clone | nothing in it changed for 3 days, no uncommitted changes, no stash, no commits that exist only there | any check fails or can't be read; listed under "Kept" in the report |
+| Worker clone (every group's `clones/`) | nothing in it changed for 3 days, no uncommitted changes, no stash made on its own branch, no commits that exist only there | any check fails or can't be read; listed under "Kept" in the report |
 | Docker | build cache older than 7 days, dangling images, and tagged images no container (running or stopped) uses that are older than `IMAGE_KEEP_DAYS` (default 7) | the agent images (`nanoclaw-agent-v2-*`), test-env Supabase images, images any container uses, volumes, containers |
 
-Worker clones are usually git worktrees whose `.git` points at the container path `/workspace/agent/...`; the script maps that to `groups/dm-with-tia/` to read them. Their commits live in the shared `repos/` checkout, so only uncommitted work could be lost, and that is checked. Never run a host-side `git worktree prune` in `repos/`: the host can't see the container paths, so it would drop every live worktree.
+Worktrees share one stash list with their repo, so a stash only keeps the clone it was made on (by branch name, or HEAD when detached). Worker clones are usually git worktrees whose `.git` points at the container path `/workspace/agent/...`; the script maps that to `groups/dm-with-tia/` to read them. Their commits live in the shared `repos/` checkout, so only uncommitted work could be lost, and that is checked. Never run a host-side `git worktree prune` in `repos/`: the host can't see the container paths, so it would drop every live worktree.
 
 It never compacts the disk: that needs `wsl --shutdown`, which stops NanoClaw and every Claude session. The report says when one is due.
 
