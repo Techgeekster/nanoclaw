@@ -733,6 +733,21 @@ describe('onecliCredentialScope (research mode)', () => {
       expect(await onecliCredentialScope(api(data))({ host: 'en.wikipedia.org' })).toBe('credential');
   });
 
+  it('ignores catalog apps nobody connected, but not a connected unknown app', async () => {
+    const catalog = [
+      { id: 'gmail', connections: [{ id: 'c1' }], connection: { id: 'c1' } },
+      { id: 'notion', connections: [], connection: null },
+      { id: 'app-from-a-newer-onecli', connections: [], connection: null },
+    ];
+    expect(await onecliCredentialScope(api({ ...empty, '/v1/apps': catalog }))({ host: 'en.wikipedia.org' })).toBe(
+      'none',
+    );
+    const connectedUnknown = [...catalog, { id: 'another-new-app', connections: [{ id: 'c2' }], connection: null }];
+    expect(
+      await onecliCredentialScope(api({ ...empty, '/v1/apps': connectedUnknown }))({ host: 'en.wikipedia.org' }),
+    ).toBe('credential');
+  });
+
   it('throws when OneCLI cannot be asked or answers something else, which callers read as credentialed', async () => {
     await expect(
       onecliCredentialScope(api({ ...empty, '/v1/apps': new Error('503') }))({ host: 'en.wikipedia.org' }),

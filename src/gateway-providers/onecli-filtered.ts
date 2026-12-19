@@ -418,7 +418,12 @@ export function onecliCredentialScope(
     for (const secret of rows(secrets)) patterns.push(...secretHostPatterns(secret.type, secret.hostPattern));
     // A connected password vault is asked for any host OneCLI has no secret for.
     if (rows(vaults).length > 0) patterns.push('*');
-    const unknownApp = rows(apps).some((app) => typeof app.id !== 'string' || !ONECLI_APP_IDS.includes(app.id));
+    // /v1/apps is OneCLI's whole catalog; only apps with a connection can inject.
+    const connected = rows(apps).filter((app) => {
+      const list = app.connections;
+      return app.connection != null || !Array.isArray(list) || list.length > 0;
+    });
+    const unknownApp = connected.some((app) => typeof app.id !== 'string' || !ONECLI_APP_IDS.includes(app.id));
     cached = { at: now(), patterns, unknownApp };
     return cached;
   };
