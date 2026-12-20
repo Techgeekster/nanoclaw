@@ -82,8 +82,8 @@ test('caller checks', () => {
 });
 
 test('never-touch parsing', () => {
-  const set = parseNeverTouch('# header\n\nAA:BB:CC:DD:EE:01  # host-machine\naa:bb:cc:dd:ee:f0\n   # indented comment\n');
-  assert.deepEqual([...set].sort(), ['aa:bb:cc:dd:ee:01', 'aa:bb:cc:dd:ee:f0']);
+  const set = parseNeverTouch('# header\n\n02:00:00:00:00:AA  # agent-machine\naa:bb:cc:dd:ee:f0\n   # indented comment\n');
+  assert.deepEqual([...set].sort(), ['02:00:00:00:00:aa', 'aa:bb:cc:dd:ee:f0']);
   assert.equal(code(() => parseNeverTouch('not-a-mac  # x\n')), 'config_error');
   assert.equal(code(() => parseNeverTouch('aa:bb:cc:dd:ee:f0 extra\n')), 'config_error');
 });

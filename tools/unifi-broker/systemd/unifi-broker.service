@@ -1,6 +1,6 @@
 # unifi-broker: create-only UniFi quarantine broker.
 # Placeholders to check before installing (see README step 8):
-#   CHANGE_ME_shared_group  the shared group (the NanoClaw service user is in it)
+#   CHANGE_ME_shared_group  the shared group (it has no members; the NanoClaw unit gets it via SupplementaryGroups=)
 #   /opt/unifi-broker/node  a copy of the Node 22 program (README step 2). Node
 #                           run straight from ~/.nvm will NOT work: ProtectHome
 #                           hides home folders from the service.
@@ -16,8 +16,8 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=unifi-broker
-# The runtime directory and the socket get this group, so the NanoClaw user
-# (a member of it) can reach the socket through the 0750 directory.
+# The runtime directory and the socket get this group, so the NanoClaw service
+# (which holds it via SupplementaryGroups=) can reach the socket through the 0750 directory.
 Group=CHANGE_ME_shared_group
 SupplementaryGroups=CHANGE_ME_shared_group
 Environment=UNIFI_BROKER_CONFIG=/etc/unifi-broker/config.json

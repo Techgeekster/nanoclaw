@@ -1,6 +1,6 @@
 # UniFi broker
 
-A small program that runs on the NanoClaw host (inside WSL) and holds the UDM's API key, so UniFi Manager never sees it. UniFi Manager can ask it for three things only:
+A small program that runs on the agent machine (inside WSL) and holds the UDM's API key, so UniFi Manager never sees it. UniFi Manager can ask it for three things only:
 
 - **status**: is it running, is it in dry-run, can it reach the UDM.
 - **audit**: show the log of what it was asked and what it did.
@@ -15,14 +15,16 @@ Words used below:
 
 Names to confirm first (placeholders, change them if you like):
 - broker user: `unifi-broker`
-- shared group: `nanoclaw-unifi` (the broker and the NanoClaw service user are both in it; it controls who may use the socket)
-- NanoClaw user: `nanoclaw` (a dedicated service account used only to run NanoClaw). It must exist, with NanoClaw already running as it, **before** the broker is installed.
+- shared group: `nanoclaw-unifi` (it has **no members**. Only the NanoClaw service is given it, through `SupplementaryGroups=` in its unit; it controls who may use the socket)
+- NanoClaw runs as the same login user as everything else (`loginuser`), as a systemd *system* unit that adds the shared group to the running service only. A user unit can't add groups, which is why it must be a system unit.
 
-**Who can really ask for a quarantine.** Each request carries a `caller` saying which agent it is for. The broker checks it, but that check is *attribution, not authentication*: it records who NanoClaw says asked, and anything that can connect to the socket can write any `caller` it likes. The real gate is the socket itself: its mode (0660) and its group. So:
-- Only the dedicated `nanoclaw` account is in the shared group. Your login user, which also runs agent sessions, worker agents and project code with third-party packages, is **not**, so none of those can connect to the socket.
-- Nobody else may be in the shared group.
+**Who can really ask for a quarantine.** Each request carries a `caller` naming which agent it is for. *Which agent* asked is *attribution, not authentication*: it is NanoClaw's word, because only NanoClaw knows, so the broker records it as given, and anything that can connect to the socket could write any `caller` it likes. What the broker can honestly record is that the request came through the socket, and the socket is the real gate: its mode is 0660, so only a process that holds the socket's group can connect. The broker is a Node program and cannot ask the kernel who is on the other end, so it relies on that group, not on kernel-reported caller identity. In practice:
+- The shared group has no members. Nobody, including `loginuser`, is added to it with `usermod`; only the running NanoClaw service holds it, through `SupplementaryGroups=nanoclaw-unifi` in its unit. Other programs run by `loginuser` (Claude Code, workers, project code) can't get the group without the sudo password, and with `kernel.yama.ptrace_scope=1` they can't attach to the running service to borrow it.
+- Keep the group empty: if `getent group nanoclaw-unifi` ever lists a member, remove them.
 
-**The limit of this protection.** The socket group stops stray programs and accidents, not an attacker who already controls your login account. If that account is in the `docker` group, as it must be to run Docker Desktop, it is effectively root: anyone who can start containers can read the API key whatever the file permissions say. What the dedicated account does give you is that the kernel confirms the caller is NanoClaw, so the audit log can say so honestly. Decide whether you accept that limit before going further.
+**The limit of this protection.** The socket group stops stray programs and accidents, not someone who controls the `loginuser` login. `loginuser` owns the NanoClaw code and is in the `docker` group, and that group is effectively root: anyone who can start containers can read the API key whatever the file permissions say, and could also edit NanoClaw's code or unit. The owner has accepted this limit.
+
+**Design: NanoClaw stays under the existing login user, and the socket group is granted only through the NanoClaw unit's `SupplementaryGroups=` (no dedicated account).** The kernel enforces the group: only the running NanoClaw service holds it, so a request that arrives at the socket came through NanoClaw, and the audit log can say so. It guards against accidents and stray programs, not against someone who already controls the `loginuser` login (docker group, `onecli`). Agents reach the broker only through `ncl unifi`, which checks who is asking, but that check is NanoClaw's own. What still limits the damage: the never-touch list, the 3-per-24-hours cap, the 60-second gap, and that a quarantine can be released in UniFi.
 
 Every command below runs in your WSL terminal. Commands starting with `sudo` will ask for your Linux password.
 
@@ -59,25 +61,24 @@ sudo install -m 755 "$(command -v node)" /opt/unifi-broker/node
 
 ## 3. Create the user, group and folders
 
-This makes the shared group, a private group just for the broker, a locked-down user that can't log in, and the config folder. The broker's own group is created explicitly, because not every system makes a same-named group for a new user.
+This makes the shared group (with no members), a private group just for the broker, a locked-down user that can't log in, and the config folder. The broker's own group is created explicitly, because not every system makes a same-named group for a new user.
 
 ```
 sudo groupadd --system nanoclaw-unifi
 sudo groupadd --system unifi-broker
-sudo useradd --system --no-create-home --shell /usr/sbin/nologin --gid unifi-broker --groups nanoclaw-unifi unifi-broker
-sudo usermod -aG nanoclaw-unifi nanoclaw
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin --gid unifi-broker unifi-broker
 getent group unifi-broker nanoclaw-unifi
 ```
 
-The last command should print two lines, one per group (if `groupadd` said a group already exists, that's fine as long as it shows up here). If your login user was added to `nanoclaw-unifi` following an earlier version of these instructions, remove it: `sudo gpasswd -d "$USER" nanoclaw-unifi`. The group must contain only `nanoclaw`.
+The last command should print two lines, one per group; `nanoclaw-unifi` should show no members after the last colon (if `groupadd` said a group already exists, that's fine as long as it shows up here). If `loginuser` was added to `nanoclaw-unifi` following an earlier version of these instructions, remove it: `sudo gpasswd -d loginuser nanoclaw-unifi`. Also check that `sysctl kernel.yama.ptrace_scope` prints `1` or higher.
 
-**A new group only reaches a running service when the service restarts.** After the broker is installed (step 8), restart NanoClaw (this assumes NanoClaw runs as a systemd *system* unit with `User=nanoclaw`; a systemd *user* unit would still need a full `wsl --shutdown`). Then check that the running process, not just the account, holds the group:
+**A new group only reaches a running service when the service restarts.** NanoClaw must run as a systemd *system* unit with `User=loginuser` (the existing login user) and `SupplementaryGroups=nanoclaw-unifi` in its `[Service]` section (the host owner sets this up at install time; a user unit can't add groups). After the broker is installed (step 8), restart NanoClaw the way the migration runbook says, then check that the running process, not just the account, holds the group:
 
 ```
 grep Groups /proc/$(systemctl show -p MainPID --value nanoclaw)/status
 ```
 
-The unit here is assumed to be `nanoclaw.service`; use your own unit name if it differs. The number for `nanoclaw-unifi` (see `getent group nanoclaw-unifi`) must appear in that list. `id nanoclaw` is not enough, because it shows configured groups, not the ones the running process holds. If NanoClaw was not restarted, it will fail to connect and report `broker_down`. Ask the operator before restarting it, since it stops every agent briefly.
+`nanoclaw` here is the service name from the runbook; use the real one if it differs. The number for `nanoclaw-unifi` (see `getent group nanoclaw-unifi`) must appear in that list. `id` is not enough, because it shows configured groups, not the ones the running process holds. If NanoClaw was not restarted, it will fail to connect and report `broker_down`. Ask the owner before restarting it, since it stops every agent briefly.
 
 Then the config folder:
 
@@ -85,7 +86,7 @@ Then the config folder:
 sudo install -d -m 700 -o unifi-broker -g unifi-broker /etc/unifi-broker
 ```
 
-The log folder (`/var/log/unifi-broker`) and socket folder (`/run/unifi-broker`) are created by systemd when the service starts. Restart NanoClaw later so it picks up its new group.
+The log folder (`/var/log/unifi-broker`) and socket folder (`/run/unifi-broker`) are created by systemd when the service starts.
 
 ## 4. Create the API key file, without the key touching chat or your shell history
 
@@ -158,10 +159,10 @@ sudoedit /etc/unifi-broker/never-touch.txt
 
 ```
 # Never quarantine these
-aa:bb:cc:dd:ee:01  # the machine NanoClaw runs on
-xx:xx:xx:xx:xx:xx  # your phone
-xx:xx:xx:xx:xx:xx  # your laptop
-xx:xx:xx:xx:xx:xx  # ...
+02:00:00:00:00:aa  # the agent machine
+xx:xx:xx:xx:xx:xx  # The owner's phone
+xx:xx:xx:xx:xx:xx  # The owner's laptop
+xx:xx:xx:xx:xx:xx  # Another household member's devices
 ```
 
 Replace the `xx` lines with the real addresses (UniFi app, client list, each device's MAC). Remove placeholder lines you don't fill in: a malformed line makes the broker refuse **all** quarantines until it's fixed. So does a file with no addresses in it at all (empty, or only comments), because that's almost certainly a mistake. UniFi gear (the UDM, switches, access points) is protected automatically. Then:
@@ -222,6 +223,8 @@ The socket folder must be private: the broker refuses to start if the socket's f
 Ask UniFi Manager for a dry-run quarantine of some harmless device. Nothing changes on the UDM; the audit log (step 13) shows `dry_run` with the name of the object it would have created.
 
 ## 10. Switch to real writes (only when you're ready)
+
+**Do not do this yet.** Real quarantines stay off until the NanoClaw unit change is done and a dry run against the real UDM has passed.
 
 ```
 sudoedit /etc/unifi-broker/config.json

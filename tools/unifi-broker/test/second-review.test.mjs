@@ -66,7 +66,7 @@ async function handlerEnv(t, { dryRun = false, udm = fakeUdm(), config = {}, han
   const keyFile = path.join(d, 'api-key');
   fs.writeFileSync(keyFile, 'KEY-' + crypto.randomBytes(8).toString('hex'), { mode: 0o600 });
   const ntFile = path.join(d, 'nt.txt');
-  fs.writeFileSync(ntFile, 'aa:bb:cc:dd:ee:01  # host-machine\n');
+  fs.writeFileSync(ntFile, '02:00:00:00:00:aa  # agent-machine\n');
   const auditPath = path.join(d, 'audit.jsonl');
   const cfg = validateConfig({
     socket_path: path.join(d, 's.sock'), socket_group: groupNameForGid() ?? 'x', allowed_caller_folder: 'unifi-manager',

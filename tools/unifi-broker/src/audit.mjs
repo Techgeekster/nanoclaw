@@ -217,7 +217,7 @@ export class AuditIntegrityError extends Error {
   }
 }
 
-const MSG_CHAIN = 'The audit log hash chain is broken, so real writes are refused until Tia checks it.';
+const MSG_CHAIN = 'The audit log hash chain is broken, so real writes are refused until the owner checks it.';
 const MSG_MISSING = 'The audit log file is missing, so the broker stopped writing to it until it is restarted.';
 const MSG_REPLACED = 'The audit log file was replaced while the broker was running, so the broker stopped writing to it until it is restarted.';
 const MSG_CHANGED = 'The audit log file was changed outside the broker, so the broker stopped writing to it until it is restarted.';

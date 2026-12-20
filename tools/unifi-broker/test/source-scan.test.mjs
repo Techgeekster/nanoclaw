@@ -129,7 +129,7 @@ test('unit hardening from review item 12', () => {
 test('README covers the review items it must state', () => {
   const readme = fs.readFileSync(path.join(PROJECT_DIR, 'README.md'), 'utf8');
   assert.match(readme, /attribution, not authentication/i);
-  assert.match(readme, /dedicated service account/i);
+  assert.match(readme, /SupplementaryGroups=nanoclaw-unifi/);
   assert.match(readme, /read -rsp 'Paste the API key, then press Enter: ' KEY/);
   assert.match(readme, /clipboard history/i);
   assert.match(readme, /still count against the daily limit/i);

@@ -322,7 +322,7 @@ export function createHandler({
       const ambiguous = err instanceof UdmError && err.maybeSent;
       await writeOutcome(base, ambiguous ? 'unknown' : 'failed', ambiguous ? `${code}; the object may or may not exist` : `${code}; nothing was created`);
       if (ambiguous) {
-        return errorResponse(code, 'The UDM did not confirm the create request, so the block may or may not exist; check the audit log and ask Tia to look in the UniFi app before retrying.');
+        return errorResponse(code, 'The UDM did not confirm the create request, so the block may or may not exist; check the audit log and ask the owner to look in the UniFi app before retrying.');
       }
       return errorResponse(code);
     }
@@ -332,7 +332,7 @@ export function createHandler({
       dry_run: false, mac, created_id: created.id, object_name: name,
       already_quarantined: false, verified, audit_entry: base.txn,
     };
-    if (!verified) data.message = 'The block object was created but could not be verified; ask Tia to check it in the UniFi app.';
+    if (!verified) data.message = 'The block object was created but could not be verified; ask the owner to check it in the UniFi app.';
     return okResponse(data);
   }
 
@@ -364,13 +364,13 @@ export function createHandler({
     if (problem) {
       data.real_writes_refused = true;
       data.warning = audit.halted
-        ? `AUDIT LOG FILE CHANGED, REPLACED OR REMOVED: ${problem} Nothing more is written to it and dry runs fail until restart; tell Tia.`
-        : `AUDIT LOG HASH CHAIN IS BROKEN OR THE FILE CHANGED: ${problem} Dry runs still work; tell Tia.`;
+        ? `AUDIT LOG FILE CHANGED, REPLACED OR REMOVED: ${problem} Nothing more is written to it and dry runs fail until restart; tell the owner.`
+        : `AUDIT LOG HASH CHAIN IS BROKEN OR THE FILE CHANGED: ${problem} Dry runs still work; tell the owner.`;
     }
     const torn = audit.tornLine;
     if (torn) {
       data.audit_torn_line_ignored = true;
-      data.audit_note = `One incomplete audit line (line ${torn.line}, ${torn.bytes} bytes) was ignored at startup, probably from a crash mid-write; tell Tia.`;
+      data.audit_note = `One incomplete audit line (line ${torn.line}, ${torn.bytes} bytes) was ignored at startup, probably from a crash mid-write; tell the owner.`;
     }
     return okResponse(data);
   }

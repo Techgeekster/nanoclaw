@@ -111,8 +111,8 @@ test('quarantine refusals', { skip: SKIP_TLS }, async (t) => {
   const listed = randomMac();
   const ctx = await env(t, {
     configOverrides: { dry_run: false },
-    neverTouch: `# never touch\n${listed}  # host-machine\n`,
-    clients: [client(known), client(gear, 'switch'), client(listed, 'host-machine')],
+    neverTouch: `# never touch\n${listed}  # agent-machine\n`,
+    clients: [client(known), client(gear, 'switch'), client(listed, 'agent-machine')],
     devices: [{ macAddress: gear.toUpperCase(), name: 'USW Lite', model: 'USL8LP' }],
   });
 
@@ -155,7 +155,7 @@ test('quarantine refusals', { skip: SKIP_TLS }, async (t) => {
     try {
       assert.equal((await q(ctx, known)).error.code, 'config_error');
     } finally {
-      fs.writeFileSync(ctx.ntFile, `${listed}  # host-machine\n`);
+      fs.writeFileSync(ctx.ntFile, `${listed}  # agent-machine\n`);
     }
   });
   await t.test('no POST happened and every refusal was audited', async () => {
@@ -297,7 +297,7 @@ test('write_failed and udm errors during write', { skip: SKIP_TLS }, async (t) =
 test('object cap', { skip: SKIP_TLS }, async (t) => {
   const mac = randomMac();
   const ctx = await env(t, { clients: [client(mac)], configOverrides: { dry_run: false, max_objects: 2 } });
-  ctx.udm.state.configs.push({ id: 'a', name: 'Q-02-00-00-00-00-01-20261201T0101', enabled: false, targets: [] }, { id: 'b', name: 'Q-02-00-00-00-00-02-20261201T0101', enabled: false, targets: [] }, { id: 'c', name: 'Tia manual block', enabled: true, targets: [] });
+  ctx.udm.state.configs.push({ id: 'a', name: 'Q-02-00-00-00-00-01-20261201T0101', enabled: false, targets: [] }, { id: 'b', name: 'Q-02-00-00-00-00-02-20261201T0101', enabled: false, targets: [] }, { id: 'c', name: 'Manual block', enabled: true, targets: [] });
   assert.equal((await q(ctx, mac)).error.code, 'object_cap_reached');
   assert.equal(posts(ctx).length, 0);
 });

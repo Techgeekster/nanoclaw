@@ -82,7 +82,7 @@ function fakeUdm({ devices = [{ macAddress: UDM_MAC.toUpperCase(), name: 'UDM SE
 }
 
 // Handler-level environment with real files and a fake UDM object.
-async function handlerEnv(t, { dryRun = false, udm = fakeUdm(), neverTouch = 'aa:bb:cc:dd:ee:01  # host-machine\n', auditText = null, handlerOpts = {} } = {}) {
+async function handlerEnv(t, { dryRun = false, udm = fakeUdm(), neverTouch = '02:00:00:00:00:aa  # agent-machine\n', auditText = null, handlerOpts = {} } = {}) {
   const d = tmpDir();
   t.after(() => fs.rmSync(d, { recursive: true, force: true }));
   const keyFile = path.join(d, 'api-key');
