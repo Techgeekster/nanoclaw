@@ -1,0 +1,15 @@
+{
+  "socket_path": "/run/unifi-broker/broker.sock",
+  "socket_mode": "0660",
+  "socket_group": "CHANGE_ME_shared_group",
+  "allowed_caller_folder": "unifi-manager",
+  "dry_run": true,
+  "udm_base_url": "https://192.168.0.1",
+  "udm_cert_sha256": "CHANGE_ME_colon_separated_fingerprint",
+  "api_key_file": "/etc/unifi-broker/api-key",
+  "never_touch_file": "/etc/unifi-broker/never-touch.txt",
+  "audit_log": "/var/log/unifi-broker/audit.jsonl",
+  "max_objects": 20,
+  "max_real_writes_per_day": 3,
+  "min_seconds_between_writes": 60
+}

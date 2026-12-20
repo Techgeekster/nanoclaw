@@ -1,0 +1,79 @@
+# unifi-broker: create-only UniFi quarantine broker.
+# Placeholders to check before installing (see README step 8):
+#   CHANGE_ME_shared_group  the shared group (the NanoClaw service user is in it)
+#   /usr/bin/node           absolute path of Node 22 (`command -v node`); change
+#                           it if node lives elsewhere. Node installed with nvm
+#                           under a home folder will NOT work: ProtectHome hides
+#                           home folders from the service. Install Node system-wide.
+#   /opt/unifi-broker       where the program was copied
+#   192.168.0.1             the UDM's address (IPAddressAllow); must match
+#                           udm_base_url in the config, which must be this IP
+#                           address, not a host name: the filter blocks DNS
+[Unit]
+Description=UniFi quarantine broker (create-only) for NanoClaw
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=unifi-broker
+# The runtime directory and the socket get this group, so the NanoClaw user
+# (a member of it) can reach the socket through the 0750 directory.
+Group=CHANGE_ME_shared_group
+SupplementaryGroups=CHANGE_ME_shared_group
+Environment=UNIFI_BROKER_CONFIG=/etc/unifi-broker/config.json
+ExecStart=/usr/bin/node /opt/unifi-broker/src/main.mjs
+Restart=always
+RestartSec=1
+# Exit status 2 means a fatal setup error (bad config, key file permissions,
+# audit log or socket problem). Restarting cannot fix those, so systemd leaves
+# the service stopped instead of looping. After fixing the cause run
+# `sudo systemctl reset-failed unifi-broker` and start it again (README step 8).
+RestartPreventExitStatus=2
+UMask=0077
+
+RuntimeDirectory=unifi-broker
+RuntimeDirectoryMode=0750
+LogsDirectory=unifi-broker
+LogsDirectoryMode=0700
+
+# Resource limits
+LimitCORE=0
+LimitNOFILE=256
+MemoryMax=256M
+
+# Network: only the UDM. Needs cgroup BPF support; if the kernel lacks it,
+# systemd logs a warning and runs without this filter.
+IPAddressDeny=any
+IPAddressAllow=192.168.0.1
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# A blocked system call fails with EPERM instead of killing the process, so
+# Node falls back gracefully (for example if io_uring is not allowed).
+SystemCallErrorNumber=EPERM
+# MemoryDenyWriteExecute is deliberately NOT set: Node's V8 JIT needs
+# writable+executable memory and crashes under it.
+
+[Install]
+WantedBy=multi-user.target
