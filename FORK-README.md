@@ -374,6 +374,7 @@ Each entry gives the commit(s) and the reason. Run `git log upstream/main..main`
   - **Audit log:** append-only with hash chaining. Reads (`status`, `audit`) are not logged.
   - **Stopping:** SIGTERM/SIGINT stops listening, then waits for any write already under way (up to 75 s) before exiting.
   - **Config and install:** `config.example.json`, `systemd/unifi-broker.service` and the README steps. The service file needs `TimeoutStopSec=90` or more.
+  - **Socket access:** the socket is mode 0660 and owned by a shared group that has **no members**. NanoClaw stays under the existing login user and its systemd *system* unit is given the group through `SupplementaryGroups=`, so only the running service holds it. The kernel therefore guarantees that a request arriving at the socket came through NanoClaw, and the audit log records that honestly. *Which agent* asked is NanoClaw's own word in any design: the broker is a Node program and cannot read the peer's identity from the kernel.
   - **Tests:** `cd tools/unifi-broker && node --test`. 170 tests, with a fake UDM and no network.
 
 ### Docs and instruction files
