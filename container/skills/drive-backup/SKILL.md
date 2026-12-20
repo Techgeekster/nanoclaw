@@ -32,8 +32,8 @@ Three tiers, each with its own retention window:
 
 Every run uploads to Daily. If that day also happens to be a promotion day
 (Sunday, or the 1st of the month), the same file is additionally copied into
-Weekly and/or Monthly — no need to re-upload the bytes, Drive can copy a file
-server-side. Each tier is pruned independently by age, so Daily churns fast
+Weekly and/or Monthly by uploading the same archive again (the gateway does
+not allow Drive's server-side copy). Each tier is pruned independently by age, so Daily churns fast
 while Weekly and Monthly quietly build a longer history.
 
 ## Folder structure
@@ -77,13 +77,16 @@ STEPS:
 3. Upload today's archive to Daily/ as multipart/related to https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart — metadata: {\"name\": \"backup-[DATE].tar.gz\", \"parents\": [\"<Daily folder id>\"]}, media: the tar.gz bytes, Content-Type application/gzip.
 
 4. Promotion — check today's date:
-   - If today is a Sunday: copy the file just uploaded into Weekly/ via POST https://www.googleapis.com/drive/v3/files/<fileId>/copy with {\"parents\": [\"<Weekly folder id>\"]}
-   - If today is the 1st of the month: copy it into Monthly/ the same way
+   - If today is a Sunday: upload the same archive again into Weekly/ (same multipart upload as step 3, with \"parents\": [\"<Weekly folder id>\"])
+   - If today is the 1st of the month: upload it into Monthly/ the same way
+   - Do NOT use the Drive copy endpoint (POST .../files/<id>/copy): the gateway has no permission for it and answers 403 blocked_by_policy.
 
-5. Pruning — for each tier, list files in that folder ordered by createdTime, and delete (DELETE https://www.googleapis.com/drive/v3/files/<fileId>) any older than its retention window:
+5. Pruning — move old backups to the trash; never delete them. For each tier, list the files in that folder (q=\"'<tier folder id>' in parents and trashed=false\", fields=files(id,name,parents,createdTime)) ordered by createdTime, and trash any older than its retention window with PATCH https://www.googleapis.com/drive/v3/files/<fileId> and body {\"trashed\": true}:
    - Daily: older than 7 days
    - Weekly: older than 5 weeks (35 days)
    - Monthly: older than 12 months (365 days)
+   Before trashing a file, check BOTH: its name matches backup-*.tar.gz, AND its parents include the Daily, Weekly or Monthly folder ID of YOUR OWN '[AGENT NAME] NanoClaw Backup' folder (from step 2). Skip anything that fails either check. Never trash or touch anything else in Drive.
+   Never use DELETE: permanent deletion needs a human approval and is not part of this task. Drive empties its trash by itself after 30 days.
    Only prune within a run that just uploaded successfully — never prune on a failed run.
 
 6. If any request fails with 401/403/app_not_connected: Google Drive isn't authorized yet. Show the connect_url as a bare URL on its own line so the user can authorize. Log it and stop for this run — it'll pick back up next scheduled run.
@@ -93,8 +96,8 @@ STEPS:
 
 ## Notes
 
-- **Never** change the retention windows or delete something outside the
-  pruning rule above without the user asking — GFS rotation is a deliberate,
+- **Never** change the retention windows or trash something outside the
+  pruning rule above. Pruning moves files to the trash only; never `DELETE` without the user asking — GFS rotation is a deliberate,
   user-set policy, not something to improvise on.
 - If the parent folder name collides with another group's (unlikely, since
   it's prefixed with the agent's name), ask the user rather than guessing
