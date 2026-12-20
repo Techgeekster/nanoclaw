@@ -16,7 +16,7 @@ import { registerResource } from '../../cli/crud.js';
 import type { CallerContext } from '../../cli/frame.js';
 import { getAgentGroup } from '../../db/index.js';
 import { log } from '../../log.js';
-import { BrokerError, callBroker, type BrokerCaller } from './broker-client.js';
+import { BrokerError, callBroker, type BrokerCaller, type BrokerErrorCode } from './broker-client.js';
 
 /** Agent group folders allowed to use `ncl unifi`. Code, not data: changing it is a reviewed change. */
 const ALLOWED_FOLDERS: ReadonlySet<string> = new Set(['unifi-manager']);
@@ -24,6 +24,15 @@ const ALLOWED_FOLDERS: ReadonlySet<string> = new Set(['unifi-manager']);
 const AUDIT_DEFAULT_LIMIT = 20;
 const AUDIT_MAX_LIMIT = 200;
 const REASON_MAX_LENGTH = 200;
+
+/**
+ * The only failures that prove a write never happened: the broker was never
+ * connected to (`broker_down`), or it answered and said no (`broker_refused`).
+ * Anything else — a timeout, an unusable answer, or a connection that died
+ * mid-request (`broker_closed`) — may have been carried out, and the caller is
+ * told to check the audit log instead of retrying blind.
+ */
+const DEFINITELY_NOT_DONE: ReadonlySet<BrokerErrorCode> = new Set<BrokerErrorCode>(['broker_down', 'broker_refused']);
 
 /** The broker's view of the caller, or a refusal for an agent that is not on the list. */
 async function authorize(ctx: CallerContext, verb: string): Promise<BrokerCaller> {
@@ -156,7 +165,7 @@ registerResource({
         try {
           return await callBroker('quarantine', request, caller);
         } catch (err) {
-          if (err instanceof BrokerError && err.code !== 'broker_down' && err.code !== 'broker_refused') {
+          if (err instanceof BrokerError && !DEFINITELY_NOT_DONE.has(err.code)) {
             // The request may have reached the broker before the answer was lost.
             throw new Error(
               `${err.message} The request may or may not have been carried out: check \`ncl unifi audit\` before retrying.`,

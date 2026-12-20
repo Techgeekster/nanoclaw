@@ -66,7 +66,8 @@ beforeEach(async () => {
   // Unix socket paths have a small OS limit — keep them short.
   socketPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'unifi-')), 'b.sock');
   vi.stubEnv('NANOCLAW_UNIFI_BROKER_SOCKET', socketPath);
-  vi.stubEnv('NANOCLAW_UNIFI_BROKER_TIMEOUT_MS', '150');
+  vi.stubEnv('NANOCLAW_UNIFI_BROKER_READ_TIMEOUT_MS', '150');
+  vi.stubEnv('NANOCLAW_UNIFI_BROKER_WRITE_TIMEOUT_MS', '150');
   received = [];
   await runMigrations(await initTestDb());
   const now = new Date().toISOString();
@@ -264,6 +265,29 @@ describe('ncl unifi when the broker is not healthy', () => {
       ok: true,
       data: { reachable: false, code: 'broker_down' },
     });
+  });
+
+  it('a quarantine whose connection dies with no reply is reported as "may have happened"', async () => {
+    // The broker can take the request and then go: an uncaught exception, a
+    // restart, or its connection lifetime. "broker_down" would read as "nothing
+    // happened", which is exactly what is not known here.
+    await startBroker(() => null);
+    server!.on('connection', (conn) => conn.on('data', () => conn.end()));
+    const err = errorOf(await run('unifi-quarantine', { mac: 'aa:bb:cc:dd:ee:fe' }, manager));
+    expect(err).toMatch(/closed it without answering/);
+    expect(err).toMatch(/may or may not have been carried out.*ncl unifi audit/s);
+    expect(received.map((r) => r.action)).toEqual(['quarantine']);
+  });
+
+  it('a read budget set short does not shorten a write', async () => {
+    // One key per kind: a read set to fail fast must never cut a write's wait.
+    vi.stubEnv('NANOCLAW_UNIFI_BROKER_READ_TIMEOUT_MS', '60');
+    vi.stubEnv('NANOCLAW_UNIFI_BROKER_WRITE_TIMEOUT_MS', '400');
+    await startBroker(() => null);
+    expect(errorOf(await run('unifi-audit', {}, manager))).toMatch(/did not answer within 60ms/);
+    expect(errorOf(await run('unifi-quarantine', { mac: 'aa:bb:cc:dd:ee:fe' }, manager))).toMatch(
+      /did not answer within 400ms/,
+    );
   });
 
   it('waits far longer for a real write than for a read', () => {

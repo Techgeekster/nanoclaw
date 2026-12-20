@@ -33,7 +33,8 @@ export interface BrokerRequest {
 }
 
 export type BrokerErrorCode =
-  | 'broker_down' // could not connect: no socket, nothing listening, no permission
+  | 'broker_down' // never connected: no socket, nothing listening, no permission
+  | 'broker_closed' // connected, then the connection died without an answer
   | 'broker_timeout' // connected (or tried to) but no answer in time
   | 'broker_bad_response' // answered with something that is not the wire format
   | 'broker_refused'; // answered ok:false — the broker's own decision
@@ -55,6 +56,11 @@ export const DEFAULT_BROKER_SOCKET = '/run/unifi-broker/broker.sock';
  */
 const READ_TIMEOUT_MS = 10_000;
 const WRITE_TIMEOUT_MS = 90_000;
+
+/** Actions that can change something on the gateway. Everything else is a read. */
+const WRITE_ACTIONS: ReadonlySet<BrokerAction> = new Set<BrokerAction>(['quarantine']);
+export const isWriteAction = (action: BrokerAction): boolean => WRITE_ACTIONS.has(action);
+
 export const ACTION_TIMEOUT_MS: Record<BrokerAction, number> = {
   status: READ_TIMEOUT_MS,
   audit: READ_TIMEOUT_MS,
@@ -62,12 +68,18 @@ export const ACTION_TIMEOUT_MS: Record<BrokerAction, number> = {
 };
 
 const SOCKET_KEY = 'NANOCLAW_UNIFI_BROKER_SOCKET';
-const TIMEOUT_KEY = 'NANOCLAW_UNIFI_BROKER_TIMEOUT_MS';
+/**
+ * One key per kind, never one key for both: a short budget set to make reads
+ * fail fast must not reach a write, where giving up early turns a write that
+ * did happen into a timeout.
+ */
+const READ_TIMEOUT_KEY = 'NANOCLAW_UNIFI_BROKER_READ_TIMEOUT_MS';
+const WRITE_TIMEOUT_KEY = 'NANOCLAW_UNIFI_BROKER_WRITE_TIMEOUT_MS';
 
 /** Read on every call: a host setting, never reachable from a container. */
 function settings(action: BrokerAction): { socketPath: string; timeoutMs: number } {
-  const env = readEnvOrProcess([SOCKET_KEY, TIMEOUT_KEY]);
-  const timeout = Number.parseInt(env[TIMEOUT_KEY] ?? '', 10);
+  const env = readEnvOrProcess([SOCKET_KEY, READ_TIMEOUT_KEY, WRITE_TIMEOUT_KEY]);
+  const timeout = Number.parseInt(env[isWriteAction(action) ? WRITE_TIMEOUT_KEY : READ_TIMEOUT_KEY] ?? '', 10);
   return {
     socketPath: env[SOCKET_KEY] || DEFAULT_BROKER_SOCKET,
     timeoutMs: Number.isFinite(timeout) && timeout > 0 ? timeout : ACTION_TIMEOUT_MS[action],
@@ -76,15 +88,28 @@ function settings(action: BrokerAction): { socketPath: string; timeoutMs: number
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-function connectFailure(err: unknown): BrokerError {
+/**
+ * Socket errors that can only happen before anything was sent, so the request
+ * provably never reached the broker. Every other failure after connecting may
+ * have arrived first, which for a write is `broker_closed`, not `broker_down`.
+ */
+const NEVER_CONNECTED: ReadonlySet<string> = new Set(['ENOENT', 'ECONNREFUSED', 'EACCES', 'EPERM', 'ENOTSOCK']);
+
+function connectFailure(err: unknown, action: BrokerAction): BrokerError {
+  // A connection that dies without a reply is the broker declining to serve it
+  // (its connection cap), restarting, or crashing — not a protocol fault. For a
+  // read that is simply "unavailable". For a write the request may have landed
+  // before the connection went, so it gets its own code and the caller warns.
+  const died = (why: string): BrokerError =>
+    isWriteAction(action)
+      ? new BrokerError('broker_closed', `UniFi broker did not answer: ${why}.`)
+      : new BrokerError('broker_down', `UniFi broker unavailable: ${why}.`);
+
   if (err instanceof LineJsonError) {
     if (err.kind === 'timeout') return new BrokerError('broker_timeout', `UniFi broker timed out: ${err.message}.`);
-    // A close with no reply is the broker declining to serve this connection
-    // (its connection cap, or it shut down) — not a protocol fault.
     if (err.kind === 'closed') {
-      return new BrokerError(
-        'broker_down',
-        `UniFi broker unavailable: it accepted the connection and closed it without answering (it may be at its connection limit, or shutting down).`,
+      return died(
+        'it accepted the connection and closed it without answering (it may be at its connection limit, restarting, or it crashed)',
       );
     }
     return new BrokerError('broker_bad_response', `UniFi broker gave an unusable answer: ${err.message}.`);
@@ -95,8 +120,13 @@ function connectFailure(err: unknown): BrokerError {
       ? 'its socket does not exist (the broker is not installed or not running)'
       : code === 'ECONNREFUSED'
         ? 'its socket exists but nothing is listening (the broker is not running)'
-        : `could not connect to its socket (${code ?? (err instanceof Error ? err.message : String(err))})`;
-  return new BrokerError('broker_down', `UniFi broker unavailable: ${why}.`);
+        : code === 'EACCES' || code === 'EPERM'
+          ? 'its socket refused this process (it is not in the broker socket group)'
+          : `the connection to its socket failed (${code ?? (err instanceof Error ? err.message : String(err))})`;
+  if (code !== undefined && NEVER_CONNECTED.has(code)) {
+    return new BrokerError('broker_down', `UniFi broker unavailable: ${why}.`);
+  }
+  return died(why);
 }
 
 /**
@@ -115,7 +145,7 @@ export async function callBroker(
   try {
     reply = await requestLineJson(socketPath, request, { peer: 'unifi broker', timeoutMs });
   } catch (err) {
-    throw connectFailure(err);
+    throw connectFailure(err, action);
   }
 
   if (isObject(reply) && reply.ok === true && isObject(reply.data)) return reply.data;
