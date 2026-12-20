@@ -1,0 +1,61 @@
+# gitleaks configuration for this fork.
+#
+# Two jobs:
+#   1. the upstream default rules, which catch credentials;
+#   2. the [[rules]] below, which catch *host details* about whoever runs
+#      this fork. Those are not secrets, so the default rules ignore them,
+#      but publishing them from a public repository is still a leak.
+#
+# Deliberately generic. This file is itself public, so it must not contain
+# the operator's user name, machine name, e-mail or network addresses. The
+# rules match the *shape* of a host detail, never a specific value. If a
+# literal value ever needs matching, put it in an extra config supplied to
+# CI from a repository secret, not here.
+
+title = "nanoclaw fork"
+
+[extend]
+useDefault = true
+
+# --- Host details --------------------------------------------------------
+
+[[rules]]
+id = "absolute-home-path"
+description = "Absolute path into a real user's home directory"
+regex = '''/home/(?!node/|runner/|user/|youruser/|USER/)[a-z_][a-z0-9_-]*/'''
+tags = ["host-detail", "privacy"]
+
+[[rules]]
+id = "internal-hostname"
+description = "Internal network hostname (.home, .lan, .local, .internal)"
+regex = '''\b[a-z0-9][a-z0-9-]*\.(?:home\.lan|home|lan|internal)\b'''
+tags = ["host-detail", "network"]
+
+[[rules]]
+id = "private-ipv4"
+description = "RFC1918 address that is not a documentation example"
+regex = '''\b(?:10\.(?:\d{1,3}\.){2}\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b'''
+tags = ["host-detail", "network"]
+
+[[rules]]
+id = "personal-email"
+description = "Personal e-mail address on a consumer mail provider"
+regex = '''(?i)\b[a-z0-9._%+-]+@(?:gmail|googlemail|outlook|hotmail|live|yahoo|proton(?:mail)?|icloud|me)\.(?:com|co\.uk|net)\b'''
+tags = ["host-detail", "privacy"]
+
+[allowlist]
+description = "Values that are not leaks"
+paths = [
+  '''(^|/)package-lock\.json$''',
+  '''(^|/)pnpm-lock\.yaml$''',
+  '''(^|/)\.gitleaks\.toml$''',
+  '''(^|/)node_modules/''',
+]
+regexes = [
+  # Loopback, unspecified, and the addresses every router document uses.
+  '''\b(?:127\.0\.0\.1|0\.0\.0\.0|10\.0\.0\.1|192\.168\.0\.1|192\.168\.1\.1|192\.168\.1\.254)\b''',
+  # Placeholder hostnames used in documentation.
+  '''\b(?:example|host|router|gateway|your-?device)\.(?:home\.lan|home|lan|internal)\b''',
+  # Bot and no-reply addresses.
+  '''(?i)\b(?:noreply|no-reply)@''',
+]
