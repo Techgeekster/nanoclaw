@@ -298,7 +298,7 @@ This stops it. Objects it already created stay on the UDM until you delete them 
 
 ## For developers
 
-- Node 22, no dependencies. Run the tests with `node --test` in this folder (they need `openssl` to make a throwaway certificate for a fake UDM on localhost).
+- Node 22, no dependencies. Run the tests with `node --test` in this folder (they need `openssl` to make a throwaway certificate for a fake UDM on localhost). Run them from a clone outside `/tmp`: the tests create their scratch folders inside the project, and the broker refuses a socket folder inside a shared temporary directory, so a clone under `/tmp` fails its own safety check (9 socket and lifecycle tests).
 - Code: `src/udm-client.mjs` (the only code that talks to the UDM: allowlisted reads plus one create), `src/server.mjs` (socket and request flow), `src/guards.mjs`, `src/audit.mjs`, `src/config.mjs`, `src/main.mjs`.
 - Wire format: one JSON line in, one JSON line out, per connection. See the NanoClaw wire contract.
 - A client must not half-close the socket (send FIN, for example `socket.end()` right after writing the request) before it has read the reply. The broker treats a FIN as "the caller went away" and refuses every *real* write with `request_stale`. Status, audit and dry runs still answer normally, so **testing with dry runs alone will not reveal this mistake**: a client that half-closes looks fine until the first real write. NanoClaw never half-closes, and this is how a client that gave up after its timeout is noticed.
