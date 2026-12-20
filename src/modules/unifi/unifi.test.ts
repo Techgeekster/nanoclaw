@@ -136,6 +136,53 @@ describe('ncl unifi allowlist', () => {
     expect(received).toEqual([]);
   });
 
+  it.each([
+    ['status', {}],
+    ['audit', { limit: 5 }],
+  ])('lets the host read %s', async (verb, args) => {
+    await startBroker(ok({ entries: [] }));
+    expect((await run(`unifi-${verb}`, args, { caller: 'host' })).ok).toBe(true);
+    expect(received).toHaveLength(1);
+  });
+
+  it('refuses quarantine from a host caller, and sends nothing to the broker', async () => {
+    await startBroker(ok({}));
+    const message = errorOf(await run('unifi-quarantine', { mac: MAC }, { caller: 'host' }));
+    expect(message).toMatch(/refused for host callers: only unifi-manager/);
+    expect(message).toMatch(/Nothing was sent to it/);
+    expect(received).toEqual([]);
+  });
+
+  it('refuses quarantine from a host caller even with --dry-run', async () => {
+    await startBroker(ok({}));
+    expect(errorOf(await run('unifi-quarantine', { mac: MAC, dry_run: true }, { caller: 'host' }))).toMatch(
+      /refused for host callers/,
+    );
+    expect(received).toEqual([]);
+  });
+
+  it('refuses a host quarantine before it looks at the arguments', async () => {
+    await startBroker(ok({}));
+    // A bad MAC would be the error for anyone allowed to write: the refusal comes first.
+    expect(errorOf(await run('unifi-quarantine', { mac: 'junk' }, { caller: 'host' }))).toMatch(
+      /refused for host callers/,
+    );
+    expect(received).toEqual([]);
+  });
+
+  it('still allows quarantine from unifi-manager', async () => {
+    await startBroker(ok({ quarantined: true }));
+    expect((await run('unifi-quarantine', { mac: MAC }, manager)).ok).toBe(true);
+    expect(received).toEqual([
+      {
+        v: 1,
+        action: 'quarantine',
+        args: { mac: MAC, reason: null, dry_run: false },
+        caller: { kind: 'agent', agent_group_id: MANAGER, folder: 'unifi-manager', session_id: 'sess-u' },
+      },
+    ]);
+  });
+
   it('forwards the host-resolved caller for unifi-manager, and for the host itself', async () => {
     await startBroker(ok({ entries: [] }));
     expect((await run('unifi-audit', {}, manager)).ok).toBe(true);
