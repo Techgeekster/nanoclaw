@@ -16,11 +16,13 @@ Words used below:
 Names to confirm first (placeholders, change them if you like):
 - broker user: `unifi-broker`
 - shared group: `nanoclaw-unifi` (the broker and the NanoClaw service user are both in it; it controls who may use the socket)
-- NanoClaw user: `NANOCLAW_USER` (the Linux user NanoClaw runs as; with a systemd *user* unit this is a login user). Substitute your own user name wherever `NANOCLAW_USER` appears below.
+- NanoClaw user: `nanoclaw` (a dedicated account used only to run NanoClaw; Tia chose this on 2026-12-20). It must exist, with NanoClaw already running as it, **before** the broker is installed (Ruby's migration runbook covers that).
 
 **Who can really ask for a quarantine.** Each request carries a `caller` saying which agent it is for. The broker checks it, but that check is *attribution, not authentication*: it records who NanoClaw says asked, and anything that can connect to the socket can write any `caller` it likes. The real gate is the socket itself: its mode (0660) and its group. So:
-- Ideally the NanoClaw user is a **dedicated service account** used only to run NanoClaw. If instead it is a login user that also runs agent sessions, worker agents or project code with third-party packages, putting that user in the shared group means any of them can write a `caller` of "unifi-manager" and ask for a real quarantine. The never-touch list, the allowed-caller check, the daily cap and the minimum gap between writes still apply, so the damage is limited to quarantining ordinary devices (a quarantine can be undone in UniFi). Decide which of those two setups you are accepting before adding the user to the group.
+- Only the dedicated `nanoclaw` account is in the shared group. `tiaai` (the login user that runs Claude Code, workers and project code) is **not**, so those programs can't connect to the socket.
 - Nobody else may be in the shared group.
+
+**The limit of this protection.** The socket group stops stray programs and accidents, not a determined attacker who controls the `tiaai` account. Docker Desktop needs `tiaai` in the `docker` group, and that group is effectively root: anyone who can start containers can read the API key whatever the file permissions say. What the dedicated account does give you is that the kernel confirms the caller is NanoClaw, so the audit log can say so honestly. Tia accepted this limit on 2026-12-20.
 
 Every command below runs in your WSL terminal. Commands starting with `sudo` will ask for your Linux password.
 
@@ -63,11 +65,19 @@ This makes the shared group, a private group just for the broker, a locked-down 
 sudo groupadd --system nanoclaw-unifi
 sudo groupadd --system unifi-broker
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin --gid unifi-broker --groups nanoclaw-unifi unifi-broker
-sudo usermod -aG nanoclaw-unifi "$NANOCLAW_USER"
+sudo usermod -aG nanoclaw-unifi nanoclaw
 getent group unifi-broker nanoclaw-unifi
 ```
 
-The last command should print two lines, one per group (if `groupadd` said a group already exists, that's fine as long as it shows up here). **Group change needs a full WSL restart.** NanoClaw runs as a systemd *user* unit, and a user unit gets its groups from the user manager (`user@1000`) when that started, so adding the NanoClaw user to the group does not reach NanoClaw until that manager restarts. Restarting NanoClaw is not enough: it would fail to connect (NanoClaw reports `broker_down`). After the broker is installed (step 8), run `wsl --shutdown` from Windows and reopen WSL (this stops every agent briefly), then check from the WSL terminal with `id` that `nanoclaw-unifi` is listed. Ask Tia before doing it.
+The last command should print two lines, one per group (if `groupadd` said a group already exists, that's fine as long as it shows up here). If `tiaai` was added to `nanoclaw-unifi` following an earlier version of these instructions, remove it: `sudo gpasswd -d tiaai nanoclaw-unifi`. The group must contain only `nanoclaw`.
+
+**A new group only reaches a running service when the service restarts.** After the broker is installed (step 8), restart NanoClaw the way Ruby's migration runbook says (this assumes NanoClaw runs as a systemd *system* unit with `User=nanoclaw`, per the runbook; a systemd *user* unit would still need a full `wsl --shutdown`). Then check that the running process, not just the account, holds the group:
+
+```
+grep Groups /proc/$(systemctl show -p MainPID --value nanoclaw)/status
+```
+
+The unit is `nanoclaw.service`, created by Ruby's migration runbook. The number for `nanoclaw-unifi` (see `getent group nanoclaw-unifi`) must appear in that list. `id nanoclaw` is not enough, because it shows configured groups, not the ones the running process holds. If NanoClaw was not restarted, it will fail to connect and report `broker_down`. Ask Tia before restarting it, since it stops every agent briefly.
 
 Then the config folder:
 
