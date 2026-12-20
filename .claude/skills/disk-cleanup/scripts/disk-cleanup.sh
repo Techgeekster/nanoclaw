@@ -92,7 +92,11 @@ content_is_committed() { # absolute-file-path
   [ -f "$1" ] || return 1
   h=$(g hash-object -- "$1" </dev/null 2>/dev/null) || return 1
   [ -n "$h" ] || return 1
-  g rev-list --all --objects </dev/null 2>/dev/null | grep -q "^$h " || return 1
+  # Plain grep, not grep -q: -q exits at the first match, rev-list then dies of
+  # SIGPIPE (141), and "set -o pipefail" turns that into a failure. On a real
+  # repo that happened every time, so a leftover committed copy was never
+  # recognised as junk. grep reads all of the input, so there is no SIGPIPE.
+  g rev-list --all --objects </dev/null 2>/dev/null | grep "^$h " >/dev/null || return 1
   return 0
 }
 

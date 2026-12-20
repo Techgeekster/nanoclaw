@@ -72,6 +72,37 @@ git add -A; git -c user.email=t@e -c user.name=t stash -q
 #    2026-12-19; Pawsie's 64 clones were never swept).
 mk pawsavvy other-group-clone
 
+# 8. Same as case 1, but with enough objects in history that `git rev-list
+#    --all --objects` overflows the 64 KB pipe buffer. With `grep -q` the
+#    reader exits at the first match, rev-list dies of SIGPIPE, and pipefail
+#    turns that into "content not committed" — so the clone is kept forever.
+#    Every tiny repo above passes either way; only this one catches it.
+#    The bulk has to come *after* the match in the object list, on an older
+#    side branch: `rev-list --all` walks newest commit first, so if the match
+#    is last, grep reads to the end and rev-list exits normally either way.
+mk dm-with-tia big-history
+git checkout -q --orphan bulk
+git rm -rq --cached . 2>/dev/null; rm -rf "$(dirname "$SKILLFILE")"
+mkdir -p many
+i=0; while [ "$i" -lt 2000 ]; do printf 'object %s\n' "$i" > "many/f$i.txt"; i=$((i + 1)); done
+git add -A
+GIT_AUTHOR_DATE="2015-01-01T00:00:00Z" GIT_COMMITTER_DATE="2015-01-01T00:00:00Z" \
+  git -c user.email=t@e -c user.name=t commit -q -m "many objects, long ago"
+rm -rf many
+git checkout -q big-history
+echo "old version of the skill" > "$SKILLFILE"     # committed blob, so junk
+
+# Sanity-check both halves of the premise, or the test proves nothing:
+# the object list must be bigger than a 64 KB pipe buffer, and the matching
+# hash must appear early enough that a reader which stops there leaves more
+# than a buffer's worth still to be written.
+objlist=$(git rev-list --all --objects)
+h=$(git hash-object -- "$SKILLFILE")
+total=$(printf '%s\n' "$objlist" | wc -c)
+after=$(printf '%s\n' "$objlist" | sed -n "/^$h /,\$p" | tail -n +2 | wc -c)
+[ "$total" -gt 65536 ] || { echo "FIXTURE TOO SMALL: object list is ${total} bytes, need >65536" >&2; exit 2; }
+[ "$after" -gt 65536 ] || { echo "FIXTURE MISORDERED: only ${after} bytes follow the match, need >65536" >&2; exit 2; }
+
 cd "$FR" || exit 1
 # Age everything past CLONE_IDLE_DAYS and CLONE_STALE_DAYS.
 find "$FR/groups" -path '*/clones/*' -exec touch -d "-20 days" {} + 2>/dev/null
@@ -99,6 +130,7 @@ check "own-branch stash is kept"          "clone own-stash: has a stash on its b
 check "kept entry shows its age"          "idle 20d" yes
 check "old kept entry is marked STALE"    "STALE clone real-work" yes
 check "stale warning is emitted"          "marked STALE)" yes
+check "committed junk is found in a big repo" "worker clone dm-with-tia/big-history" yes
 
 if [ "$fails" -gt 0 ]; then echo; echo "$fails test(s) failed"; echo "--- report ---"; echo "$report"; exit 1; fi
 echo; echo "all tests passed"
