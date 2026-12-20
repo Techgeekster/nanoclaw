@@ -6,9 +6,12 @@
 # Removes only what is safe to lose:
 #   - NanoClaw update snapshots (../.nanoclaw-updates): every finished one except
 #     the newest, and the newest too once it is older than SNAPSHOT_KEEP_DAYS.
-#   - Ruby's worker clones (groups/dm-with-tia/clones): only when untouched for
-#     CLONE_IDLE_DAYS, with no uncommitted changes, no stash, and no commits
-#     that exist only in that clone. Anything it cannot verify is skipped.
+#   - Every group's worker clones (groups/*/clones): only when untouched for
+#     CLONE_IDLE_DAYS, with no real uncommitted changes (build output and
+#     already-committed leftovers don't count), no stash made on that clone's
+#     own branch, and no commits whose content exists only in that clone.
+#     Anything it cannot verify is kept, reported with its age, and marked
+#     STALE past CLONE_STALE_DAYS.
 #   - Docker build cache older than a week, and dangling images.
 #   - Old unused Docker images: no container (running or stopped) uses them,
 #     created more than IMAGE_KEEP_DAYS ago (default 7). Never the agent images
@@ -45,12 +48,32 @@ DISTRO="${WSL_DISTRO_NAME:-Ubuntu}"
 
 SNAPSHOT_KEEP_DAYS=${SNAPSHOT_KEEP_DAYS:-14}
 CLONE_IDLE_DAYS=${CLONE_IDLE_DAYS:-3}
+CLONE_STALE_DAYS=${CLONE_STALE_DAYS:-14}   # a kept clone idle longer than this is reported as STALE
+
+# Paths that are never real work: build output and screenshots. A clone whose
+# only changes are these is treated as clean.
+JUNK_PATHS=(
+  ".pr-screenshots/"
+  ".screenshots/"
+  "playwright-report/"
+  "test-results/"
+  "coverage/"
+  "node_modules/"
+)
+# Paths that are junk ONLY when their current content is already committed
+# somewhere in the repo, i.e. a stale leftover copy with nothing to lose. A real
+# edit to one of these is work and keeps the clone. Two clones survived from
+# 2026-11-03 to 2026-12-20 (2.6 GB) on a stale local copy of this skill file.
+JUNK_IF_COMMITTED=(
+  ".claude/skills/ui-login-test/SKILL.md"
+)
 COMPACT_WARN_GB=50   # Linux disk file this much bigger than what's used inside
 LOW_FREE_WARN_GB=30  # C: free space warning
 
 freed_mb=0
 removed=()
 skipped=()
+stale=0
 warnings=()
 
 mb_of() { du -sm "$1" 2>/dev/null | cut -f1; }
@@ -61,6 +84,62 @@ remove_path() { # path label
   removed+=("$2 ($((size / 1024)) GB)")
 }
 age_days() { echo $(( ($(date +%s) - $(stat -c %Y "$1")) / 86400 )); }
+
+# Is this file's current content already committed somewhere in the repo? Uses
+# the per-clone `g` helper, so it is only valid inside the clone loop.
+content_is_committed() { # absolute-file-path
+  local h
+  [ -f "$1" ] || return 1
+  h=$(g hash-object -- "$1" </dev/null 2>/dev/null) || return 1
+  [ -n "$h" ] || return 1
+  g rev-list --all --objects </dev/null 2>/dev/null | grep -q "^$h " || return 1
+  return 0
+}
+
+# Drop junk lines from `git status --porcelain` output. Reads porcelain on
+# stdin, writes only the lines that represent real work. Uses the per-clone `g`
+# helper, so it is only valid inside the clone loop.
+real_dirty() { # clone-dir
+  local root="$1" line path junk j
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -z "$line" ] && continue
+    path=${line:3}
+    path=${path##* -> }            # renames: keep the destination
+    path=${path%\"}; path=${path#\"}
+    junk=0
+    for j in "${JUNK_PATHS[@]}"; do
+      case "$j" in
+        */) [ "${path#"$j"}" != "$path" ] && junk=1 ;;
+        *)  [ "$path" = "$j" ] && junk=1 ;;
+      esac
+      [ "$junk" = 1 ] && break
+    done
+    if [ "$junk" = 0 ]; then
+      for j in "${JUNK_IF_COMMITTED[@]}"; do
+        # Only a copy whose content is already committed is junk. A genuine edit
+        # (or a deletion, where there is no file to hash) is work: keep it.
+        if [ "$path" = "$j" ] && content_is_committed "$root/$path"; then junk=1; break; fi
+      done
+    fi
+    [ "$junk" = 0 ] && printf '%s\n' "$line"
+  done
+  return 0
+}
+
+# Record a checkout we are not deleting, with its age, so nothing lives in the
+# "kept" list forever unnoticed. Anything idle past CLONE_STALE_DAYS is marked
+# STALE so Ruby resolves it instead of it quietly holding gigabytes.
+keep() { # path label reason
+  local days size note
+  days=$(age_days "$1" 2>/dev/null); size=$(mb_of "$1"); size=${size:-0}
+  case "$days" in ''|*[!0-9]*) days=0 ;; esac
+  note="$2: $3, idle ${days}d, $((size / 1024)) GB"
+  if [ "$days" -ge "$CLONE_STALE_DAYS" ]; then
+    note="STALE ${note}"
+    stale=$((stale + 1))
+  fi
+  skipped+=("$note")
+}
 
 # ---- 1. Update snapshots --------------------------------------------------
 if [ -d "$UPDATES" ]; then
@@ -105,17 +184,26 @@ for gdir in "$ROOT"/groups/*/; do
   for d in "$CLONES"/*/; do
     d="${d%/}"; name=$(basename "$d")
     recent=$(/usr/bin/find "$d" -mindepth 1 \( -name node_modules -o -name .git \) -prune -o -newermt "$IDLE_CUTOFF" -print -quit 2>/dev/null) \
-      || { skipped+=("clone $name: could not check recent activity"); continue; }
+      || { keep "$d" "clone $name" "could not check recent activity"; continue; }
     [ -n "$recent" ] && continue # in use or recently used
 
     gd=$(clone_git "$d" "$gdir")
-    if [ -z "$gd" ]; then skipped+=("clone $name: not a readable git checkout"); continue; fi
+    if [ -z "$gd" ]; then keep "$d" "clone $name" "not a readable git checkout"; continue; fi
     g() { GIT_DIR="$gd" GIT_WORK_TREE="$d" git -c safe.directory='*' "$@"; }
 
-    if ! dirty=$(g status --porcelain 2>/dev/null); then
-      skipped+=("clone $name: git status failed"); continue
+    # --untracked-files=all: without it git collapses an untracked directory to
+    # its name, which would never match a junk file path.
+    if ! dirty=$(g status --porcelain --untracked-files=all 2>/dev/null); then
+      keep "$d" "clone $name" "git status failed"; continue
     fi
-    if [ -n "$dirty" ]; then skipped+=("clone $name: uncommitted changes"); continue; fi
+    # Build output, screenshots and already-committed leftover copies aren't work.
+    dirty=$(printf '%s\n' "$dirty" | real_dirty "$d")
+    if [ -n "$dirty" ]; then
+      n_dirty=$(printf '%s\n' "$dirty" | wc -l)
+      first=$(printf '%s\n' "$dirty" | head -3 | cut -c4- | tr '\n' ' ')
+      keep "$d" "clone $name" "uncommitted changes (${n_dirty} file(s): ${first})"
+      continue
+    fi
     # Worktrees share one stash list with their repo, so only a stash made on
     # this clone's own branch (or, when detached, on its HEAD) counts.
     head=$(g rev-parse HEAD 2>/dev/null); branch=$(g symbolic-ref -q --short HEAD 2>/dev/null)
@@ -128,7 +216,7 @@ for gdir in "$ROOT"/groups/*/; do
       elif [ "$base" = "$head" ]; then own_stash=1; fi
       [ "$own_stash" = 1 ] && break
     done < <(g stash list --format='%gd%x09%gs' 2>/dev/null)
-    if [ "$own_stash" = 1 ]; then skipped+=("clone $name: has a stash on its branch"); continue; fi
+    if [ "$own_stash" = 1 ]; then keep "$d" "clone $name" "has a stash on its branch"; continue; fi
 
     if [ -f "$d/.git" ]; then
       # Worktree: branch commits live in the shared repo. Only a detached HEAD
@@ -138,7 +226,12 @@ for gdir in "$ROOT"/groups/*/; do
       only_here=$(g rev-list --count HEAD --not --remotes 2>/dev/null || echo err)
     fi
     if [ "$only_here" != "0" ]; then
-      skipped+=("clone $name: commits not pushed anywhere (${only_here})"); continue
+      # A merge commit that brings in nothing of its own is not work: if HEAD has
+      # no content difference from its upstream, there is nothing to lose.
+      if ! g rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1 \
+         || ! g diff --quiet '@{u}' HEAD 2>/dev/null; then
+        keep "$d" "clone $name" "commits not pushed anywhere (${only_here})"; continue
+      fi
     fi
 
     remove_path "$d" "worker clone $(basename "$gdir")/$name"
@@ -210,6 +303,10 @@ mode=$([ "$DRY_RUN" = 1 ] && echo " (dry run, nothing deleted)" || echo "")
   [ -n "$docker_note" ] && { echo; echo "Docker: $docker_note"; }
   if [ ${#skipped[@]} -gt 0 ]; then
     echo; echo "Kept (could not confirm safe):"; printf -- '- %s\n' "${skipped[@]}"
+    if [ "$stale" -gt 0 ]; then
+      echo
+      echo "⚠️ Kept for ${CLONE_STALE_DAYS}+ days (marked STALE): ${stale}. Check whether that work still matters, push it or drop it, then remove the checkout. A kept clone holds about 1.3 GB and nothing else will ever delete it."
+    fi
   fi
   if [ ${#warnings[@]} -gt 0 ]; then
     echo; printf -- '⚠️ %s\n' "${warnings[@]}"
