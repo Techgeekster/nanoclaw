@@ -48,18 +48,29 @@ export class BrokerError extends Error {
 }
 
 export const DEFAULT_BROKER_SOCKET = '/run/unifi-broker/broker.sock';
-const DEFAULT_TIMEOUT_MS = 10_000;
+/**
+ * Reads answer fast. A real write talks to the gateway and verifies the result,
+ * so it gets far longer: timing out on a write that actually happened is the
+ * worst outcome this client can produce.
+ */
+const READ_TIMEOUT_MS = 10_000;
+const WRITE_TIMEOUT_MS = 90_000;
+export const ACTION_TIMEOUT_MS: Record<BrokerAction, number> = {
+  status: READ_TIMEOUT_MS,
+  audit: READ_TIMEOUT_MS,
+  quarantine: WRITE_TIMEOUT_MS,
+};
 
 const SOCKET_KEY = 'NANOCLAW_UNIFI_BROKER_SOCKET';
 const TIMEOUT_KEY = 'NANOCLAW_UNIFI_BROKER_TIMEOUT_MS';
 
 /** Read on every call: a host setting, never reachable from a container. */
-function settings(): { socketPath: string; timeoutMs: number } {
+function settings(action: BrokerAction): { socketPath: string; timeoutMs: number } {
   const env = readEnvOrProcess([SOCKET_KEY, TIMEOUT_KEY]);
   const timeout = Number.parseInt(env[TIMEOUT_KEY] ?? '', 10);
   return {
     socketPath: env[SOCKET_KEY] || DEFAULT_BROKER_SOCKET,
-    timeoutMs: Number.isFinite(timeout) && timeout > 0 ? timeout : DEFAULT_TIMEOUT_MS,
+    timeoutMs: Number.isFinite(timeout) && timeout > 0 ? timeout : ACTION_TIMEOUT_MS[action],
   };
 }
 
@@ -67,9 +78,16 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 
 function connectFailure(err: unknown): BrokerError {
   if (err instanceof LineJsonError) {
-    return err.kind === 'timeout'
-      ? new BrokerError('broker_timeout', `UniFi broker timed out: ${err.message}.`)
-      : new BrokerError('broker_bad_response', `UniFi broker gave an unusable answer: ${err.message}.`);
+    if (err.kind === 'timeout') return new BrokerError('broker_timeout', `UniFi broker timed out: ${err.message}.`);
+    // A close with no reply is the broker declining to serve this connection
+    // (its connection cap, or it shut down) — not a protocol fault.
+    if (err.kind === 'closed') {
+      return new BrokerError(
+        'broker_down',
+        `UniFi broker unavailable: it accepted the connection and closed it without answering (it may be at its connection limit, or shutting down).`,
+      );
+    }
+    return new BrokerError('broker_bad_response', `UniFi broker gave an unusable answer: ${err.message}.`);
   }
   const code = (err as NodeJS.ErrnoException | undefined)?.code;
   const why =
@@ -90,7 +108,7 @@ export async function callBroker(
   args: Record<string, unknown>,
   caller: BrokerCaller,
 ): Promise<Record<string, unknown>> {
-  const { socketPath, timeoutMs } = settings();
+  const { socketPath, timeoutMs } = settings(action);
   const request: BrokerRequest = { v: 1, action, args, caller };
 
   let reply: unknown;

@@ -20,7 +20,7 @@ import { getResource } from '../../cli/crud.js';
 import { listVerbs } from '../../cli/help-render.js';
 import { listCommands } from '../../cli/registry.js';
 import { closeDb, createAgentGroup, initTestDb, runMigrations } from '../../db/index.js';
-import type { BrokerRequest } from './broker-client.js';
+import { ACTION_TIMEOUT_MS, type BrokerRequest } from './broker-client.js';
 import { parseMac } from './resource.js';
 import './index.js';
 
@@ -251,5 +251,25 @@ describe('ncl unifi when the broker is not healthy', () => {
     expect(errorOf(await run('unifi-quarantine', { mac: 'aa:bb:cc:dd:ee:fe' }, manager))).toBe(
       'UniFi broker refused (never_touch): protected device',
     );
+  });
+
+  it('treats a close with no reply as the broker being unavailable, not a bad response', async () => {
+    // The broker closes connections it will not serve (its connection cap).
+    await startBroker(() => {
+      return null;
+    });
+    server!.on('connection', (conn) => setImmediate(() => conn.end()));
+    expect(errorOf(await run('unifi-audit', {}, manager))).toMatch(/closed it without answering/);
+    expect(await run('unifi-status', {}, manager)).toMatchObject({
+      ok: true,
+      data: { reachable: false, code: 'broker_down' },
+    });
+  });
+
+  it('waits far longer for a real write than for a read', () => {
+    // Timing out on a write that actually happened is the worst answer this
+    // client can give, so quarantine gets its own, much longer budget.
+    expect(ACTION_TIMEOUT_MS.quarantine).toBeGreaterThan(ACTION_TIMEOUT_MS.status * 5);
+    expect(ACTION_TIMEOUT_MS.audit).toBe(ACTION_TIMEOUT_MS.status);
   });
 });
