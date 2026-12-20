@@ -47,9 +47,14 @@ async function main() {
     if (stopping) return;
     stopping = true;
     logLine('stopping');
-    const timer = setTimeout(() => process.exit(0), 3000);
+    // Stop taking new connections, then let a write already past its intent line
+    // finish and reply (worst case about 62 s) before exiting. A hard stop would
+    // leave the caller with a dropped connection for a write that may have happened.
+    const timer = setTimeout(() => process.exit(0), 75_000);
     timer.unref();
-    await broker.close();
+    const closing = broker.close();
+    try { await broker.drain(); } catch { /* ignore */ }
+    await Promise.race([closing, new Promise((r) => setTimeout(r, 2000))]);
     process.exit(0);
   };
   process.on('SIGTERM', stop);

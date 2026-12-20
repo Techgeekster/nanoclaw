@@ -50,7 +50,7 @@ export function randomMac() {
 
 // Builds dir, key file, never-touch file, fake UDM, config. Returns context.
 // A never-touch file must list at least one MAC (an empty one fails closed).
-export const DEFAULT_NEVER_TOUCH = '98:fa:9b:c8:f0:28  # PicklePad\n';
+export const DEFAULT_NEVER_TOUCH = 'aa:bb:cc:dd:ee:01  # host-machine\n';
 
 export async function setupEnv({ configOverrides = {}, neverTouch = DEFAULT_NEVER_TOUCH, clients = [], devices = [] } = {}) {
   const dir = tmpDir();

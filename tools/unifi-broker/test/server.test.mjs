@@ -111,8 +111,8 @@ test('quarantine refusals', { skip: SKIP_TLS }, async (t) => {
   const listed = randomMac();
   const ctx = await env(t, {
     configOverrides: { dry_run: false },
-    neverTouch: `# never touch\n${listed}  # PicklePad\n`,
-    clients: [client(known), client(gear, 'switch'), client(listed, 'PicklePad')],
+    neverTouch: `# never touch\n${listed}  # host-machine\n`,
+    clients: [client(known), client(gear, 'switch'), client(listed, 'host-machine')],
     devices: [{ macAddress: gear.toUpperCase(), name: 'USW Lite', model: 'USL8LP' }],
   });
 
@@ -155,7 +155,7 @@ test('quarantine refusals', { skip: SKIP_TLS }, async (t) => {
     try {
       assert.equal((await q(ctx, known)).error.code, 'config_error');
     } finally {
-      fs.writeFileSync(ctx.ntFile, `${listed}  # PicklePad\n`);
+      fs.writeFileSync(ctx.ntFile, `${listed}  # host-machine\n`);
     }
   });
   await t.test('no POST happened and every refusal was audited', async () => {

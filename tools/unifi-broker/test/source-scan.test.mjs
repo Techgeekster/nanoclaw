@@ -119,7 +119,7 @@ test('unit hardening from review item 12', () => {
   const unit = fs.readFileSync(path.join(PROJECT_DIR, 'systemd', 'unifi-broker.service'), 'utf8');
   const lines = unit.split('\n').filter((l) => !l.startsWith('#'));
   const has = (k) => lines.includes(k);
-  assert.ok(has('ExecStart=/usr/bin/node /opt/unifi-broker/src/main.mjs'), 'absolute node path, no env lookup');
+  assert.ok(has('ExecStart=/opt/unifi-broker/node /opt/unifi-broker/src/main.mjs'), 'absolute node path, no env lookup');
   assert.ok(!/^ExecStart=.*\benv\b/m.test(unit));
   for (const k of ['LimitCORE=0', 'ProtectProc=invisible', 'MemoryMax=256M', 'LimitNOFILE=256', 'SystemCallFilter=@system-service', 'IPAddressDeny=any', 'IPAddressAllow=192.168.0.1', 'Group=CHANGE_ME_shared_group']) {
     assert.ok(has(k), k);

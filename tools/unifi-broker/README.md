@@ -1,6 +1,6 @@
 # UniFi broker
 
-A small program that runs on PicklePad (inside WSL) and holds the UDM's API key, so UniFi Manager never sees it. UniFi Manager can ask it for three things only:
+A small program that runs on the NanoClaw host (inside WSL) and holds the UDM's API key, so UniFi Manager never sees it. UniFi Manager can ask it for three things only:
 
 - **status**: is it running, is it in dry-run, can it reach the UDM.
 - **audit**: show the log of what it was asked and what it did.
@@ -16,11 +16,11 @@ Words used below:
 Names to confirm first (placeholders, change them if you like):
 - broker user: `unifi-broker`
 - shared group: `nanoclaw-unifi` (the broker and the NanoClaw service user are both in it; it controls who may use the socket)
-- NanoClaw service user: `NANOCLAW_USER` (the Linux user NanoClaw runs as; replace it below)
+- NanoClaw user: `NANOCLAW_USER` (the Linux user NanoClaw runs as; with a systemd *user* unit this is a login user). Substitute your own user name wherever `NANOCLAW_USER` appears below.
 
 **Who can really ask for a quarantine.** Each request carries a `caller` saying which agent it is for. The broker checks it, but that check is *attribution, not authentication*: it records who NanoClaw says asked, and anything that can connect to the socket can write any `caller` it likes. The real gate is the socket itself: its mode (0660) and its group. So:
-- The NanoClaw user must be a **dedicated service account** used only to run NanoClaw, not your own login user. If it were your login user, every program you run (a browser extension, a downloaded script) could talk to the broker.
-- Nothing of lower trust may run as that user, and nobody else may be in the shared group.
+- Ideally the NanoClaw user is a **dedicated service account** used only to run NanoClaw. If instead it is a login user that also runs agent sessions, worker agents or project code with third-party packages, putting that user in the shared group means any of them can write a `caller` of "unifi-manager" and ask for a real quarantine. The never-touch list, the allowed-caller check, the daily cap and the minimum gap between writes still apply, so the damage is limited to quarantining ordinary devices (a quarantine can be undone in UniFi). Decide which of those two setups you are accepting before adding the user to the group.
+- Nobody else may be in the shared group.
 
 Every command below runs in your WSL terminal. Commands starting with `sudo` will ask for your Linux password.
 
@@ -41,7 +41,7 @@ Then see where Node lives:
 command -v node
 ```
 
-The service file assumes `/usr/bin/node`. If this prints something else, you'll put that path in the service file in step 8. If it prints a path inside your home folder (for example `~/.nvm/...`), the service can't use it: the service is not allowed to see home folders (`ProtectHome`). Install Node 22 system-wide first (for example from your distribution or NodeSource).
+If this prints a path inside your home folder (for example `~/.nvm/...`, which is the case on this machine), the service can't use it: the service is not allowed to see home folders (`ProtectHome`). Step 2 copies that one Node program to `/opt/unifi-broker/node`, which the service file uses. (Alternative: install Node 22 system-wide, for example from NodeSource, and set `ExecStart=` to its path.) After a Node upgrade, repeat the copy in step 2.
 
 ## 2. Copy the program into place
 
@@ -50,6 +50,7 @@ From this folder:
 ```
 sudo mkdir -p /opt/unifi-broker
 sudo cp -r src package.json /opt/unifi-broker/
+sudo install -m 755 "$(command -v node)" /opt/unifi-broker/node
 ```
 
 `ExecStart` in the service file points at `/opt/unifi-broker/src/main.mjs`. That path is a placeholder: if you put it somewhere else, edit the service file to match.
@@ -62,11 +63,13 @@ This makes the shared group, a private group just for the broker, a locked-down 
 sudo groupadd --system nanoclaw-unifi
 sudo groupadd --system unifi-broker
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin --gid unifi-broker --groups nanoclaw-unifi unifi-broker
-sudo usermod -aG nanoclaw-unifi NANOCLAW_USER
+sudo usermod -aG nanoclaw-unifi "$NANOCLAW_USER"
 getent group unifi-broker nanoclaw-unifi
 ```
 
-The last command should print two lines, one per group (if `groupadd` said a group already exists, that's fine as long as it shows up here). Then the config folder:
+The last command should print two lines, one per group (if `groupadd` said a group already exists, that's fine as long as it shows up here). **Group change needs a full WSL restart.** NanoClaw runs as a systemd *user* unit, and a user unit gets its groups from the user manager (`user@1000`) when that started, so adding the NanoClaw user to the group does not reach NanoClaw until that manager restarts. Restarting NanoClaw is not enough: it would fail to connect (NanoClaw reports `broker_down`). After the broker is installed (step 8), run `wsl --shutdown` from Windows and reopen WSL (this stops every agent briefly), then check from the WSL terminal with `id` that `nanoclaw-unifi` is listed. Ask Tia before doing it.
+
+Then the config folder:
 
 ```
 sudo install -d -m 700 -o unifi-broker -g unifi-broker /etc/unifi-broker
@@ -145,10 +148,10 @@ sudoedit /etc/unifi-broker/never-touch.txt
 
 ```
 # Never quarantine these
-98:fa:9b:c8:f0:28  # PicklePad (agent machine)
-xx:xx:xx:xx:xx:xx  # Tia's phone
-xx:xx:xx:xx:xx:xx  # Tia's laptop
-xx:xx:xx:xx:xx:xx  # Cody's ...
+aa:bb:cc:dd:ee:01  # the machine NanoClaw runs on
+xx:xx:xx:xx:xx:xx  # your phone
+xx:xx:xx:xx:xx:xx  # your laptop
+xx:xx:xx:xx:xx:xx  # ...
 ```
 
 Replace the `xx` lines with the real addresses (UniFi app, client list, each device's MAC). Remove placeholder lines you don't fill in: a malformed line makes the broker refuse **all** quarantines until it's fixed. So does a file with no addresses in it at all (empty, or only comments), because that's almost certainly a mistake. UniFi gear (the UDM, switches, access points) is protected automatically. Then:
@@ -164,7 +167,7 @@ The broker re-reads this file on every request, so edits take effect without a r
 
 Edit `systemd/unifi-broker.service`:
 - replace both `CHANGE_ME_shared_group` with `nanoclaw-unifi`
-- if `command -v node` (step 1) printed something other than `/usr/bin/node`, put that path in the `ExecStart=` line
+- `ExecStart=` already points at `/opt/unifi-broker/node` (the copy from step 2); only change it if you installed Node system-wide instead
 - if your UDM is not at `192.168.0.1`, change `IPAddressAllow=` to its address (this line lets the broker reach the UDM and nothing else on the network)
 
 Then:
@@ -227,7 +230,7 @@ These limits are counted from the audit log. **If you move the audit log aside (
 Real writes are also refused when:
 - the audit log's hash chain was already broken when the broker started (`status` shows `audit_chain_ok: false`, `real_writes_refused: true` and a warning). Dry runs still work.
 - the audit log was changed, moved, replaced or removed while the broker was running. From then on the broker writes **nothing** more to it until restarted, so dry runs and refusals can't be recorded either: dry runs return an error, and `status` says so. Look at the log, keep a copy, then move it aside and restart the broker to start a fresh one (and read the paragraph above about limits resetting).
-- the request waited too long (more than 4 seconds since it arrived) or UniFi Manager's side gave up before the write started (`request_stale`). Nothing was changed; it can ask again.
+- the request waited too long (more than 20 seconds since it arrived) or UniFi Manager's side gave up before the write started (`request_stale`). Nothing was changed; it can ask again.
 - more than 5 quarantine requests are already waiting (`busy`).
 
 A dry run is never refused for the rate limit (it doesn't write anything), but it is refused if its own audit line can't be written.

@@ -66,7 +66,7 @@ async function handlerEnv(t, { dryRun = false, udm = fakeUdm(), config = {}, han
   const keyFile = path.join(d, 'api-key');
   fs.writeFileSync(keyFile, 'KEY-' + crypto.randomBytes(8).toString('hex'), { mode: 0o600 });
   const ntFile = path.join(d, 'nt.txt');
-  fs.writeFileSync(ntFile, '98:fa:9b:c8:f0:28  # PicklePad\n');
+  fs.writeFileSync(ntFile, 'aa:bb:cc:dd:ee:01  # host-machine\n');
   const auditPath = path.join(d, 'audit.jsonl');
   const cfg = validateConfig({
     socket_path: path.join(d, 's.sock'), socket_group: groupNameForGid() ?? 'x', allowed_caller_folder: 'unifi-manager',
@@ -434,8 +434,8 @@ test('item 4: append opens first, then fstats, then writes (source order)', () =
 
 // ---------- item 5 ----------
 
-test('item 5: STALE_MS is 4000', () => {
-  assert.equal(STALE_MS, 4000);
+test('item 5: STALE_MS is 20000', () => {
+  assert.equal(STALE_MS, 20000);
 });
 
 // ---------- item 6: dry run before rate limit; unaudited dry run is an error ----------
@@ -573,6 +573,6 @@ test('item 8: README covers limits reset, logrotate, IP-only base URL, group cre
   assert.ok(!/the journald copy is the independent record/i.test(readme));
   assert.match(readme, /must not half-close the socket/);
   assert.match(readme, /dry runs alone will not reveal this/);
-  assert.match(readme, /more than 4 seconds/);
+  assert.match(readme, /more than 20 seconds/);
   assert.ok(!/8 seconds/.test(readme));
 });

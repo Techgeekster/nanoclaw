@@ -82,7 +82,7 @@ function fakeUdm({ devices = [{ macAddress: UDM_MAC.toUpperCase(), name: 'UDM SE
 }
 
 // Handler-level environment with real files and a fake UDM object.
-async function handlerEnv(t, { dryRun = false, udm = fakeUdm(), neverTouch = '98:fa:9b:c8:f0:28  # PicklePad\n', auditText = null, handlerOpts = {} } = {}) {
+async function handlerEnv(t, { dryRun = false, udm = fakeUdm(), neverTouch = 'aa:bb:cc:dd:ee:01  # host-machine\n', auditText = null, handlerOpts = {} } = {}) {
   const d = tmpDir();
   t.after(() => fs.rmSync(d, { recursive: true, force: true }));
   const keyFile = path.join(d, 'api-key');
@@ -174,13 +174,13 @@ test('item 3: staleness, client gone, busy', async (t) => {
     const e = await handlerEnv(t2, { udm: fakeUdm({ clients: [{ macAddress: mac }] }), handlerOpts: { clock: () => nowMs } });
     // Changed by second-review item 5: STALE_MS went from 8000 to 4000, so the
     // probe times moved from 8001/7000 to 4001/3000.
-    nowMs = 4001;
+    nowMs = 20001;
     const res = await e.h.handle(qreq(mac), { arrivedAt: 0, isGone: () => false });
     assert.equal(res.error.code, 'request_stale');
     assert.equal(e.udm.creates.length, 0);
     assert.ok(!e.lines().some((l) => l.phase === 'intent'));
     assert.equal(e.lines().at(-1).detail, 'request_stale');
-    nowMs = 3000;
+    nowMs = 19000;
     assert.equal((await e.h.handle(qreq(mac), { arrivedAt: 0, isGone: () => false })).ok, true);
     assert.equal(e.udm.creates.length, 1);
   });
@@ -632,4 +632,20 @@ test('item 9: caller labels cannot be spoofed', async (t) => {
   const callers = e.lines().map((l) => l.caller);
   assert.deepEqual(callers, ['agent:host', 'invalid']);
   assert.ok(!callers.includes('host'));
+});
+
+test('third review: drain() waits for an in-flight write', async (t) => {
+  const mac = randomMac();
+  let open;
+  const gate = new Promise((r) => (open = r));
+  const e = await handlerEnv(t, { udm: fakeUdm({ clients: [{ macAddress: mac }], deviceGate: () => gate }) });
+  const p = e.h.handle(qreq(mac));
+  await new Promise((r) => setImmediate(r));
+  let drained = false;
+  const d = e.h.drain().then(() => { drained = true; });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(drained, false);
+  open();
+  await p; await d;
+  assert.equal(drained, true);
 });

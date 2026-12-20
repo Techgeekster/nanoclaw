@@ -82,8 +82,8 @@ test('caller checks', () => {
 });
 
 test('never-touch parsing', () => {
-  const set = parseNeverTouch('# header\n\n98:FA:9B:C8:F0:28  # PicklePad\naa:bb:cc:dd:ee:f0\n   # indented comment\n');
-  assert.deepEqual([...set].sort(), ['98:fa:9b:c8:f0:28', 'aa:bb:cc:dd:ee:f0']);
+  const set = parseNeverTouch('# header\n\nAA:BB:CC:DD:EE:01  # host-machine\naa:bb:cc:dd:ee:f0\n   # indented comment\n');
+  assert.deepEqual([...set].sort(), ['aa:bb:cc:dd:ee:01', 'aa:bb:cc:dd:ee:f0']);
   assert.equal(code(() => parseNeverTouch('not-a-mac  # x\n')), 'config_error');
   assert.equal(code(() => parseNeverTouch('aa:bb:cc:dd:ee:f0 extra\n')), 'config_error');
 });
@@ -211,4 +211,18 @@ test('audit log: hash chain, collapse, unknown, tamper detection', async () => {
 
 test('helpers can find a group for the test process', () => {
   assert.ok(groupNameForGid(), 'process gid has a name in /etc/group');
+});
+
+test('API key file owned by another user is refused', () => {
+  const d = tmpDir();
+  const f = path.join(d, 'key');
+  fs.writeFileSync(f, 'SECRETKEY-1234567890abcdef\n', { mode: 0o600 });
+  const real = process.getuid;
+  process.getuid = () => real.call(process) + 1;
+  try {
+    assert.throws(() => checkApiKeyFilePerms(f), /not owned by the user/);
+  } finally {
+    process.getuid = real;
+    fs.rmSync(d, { recursive: true, force: true });
+  }
 });

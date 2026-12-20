@@ -96,6 +96,9 @@ export function checkApiKeyFilePerms(path) {
     throw new ConfigError(`Could not read the API key file (${err && err.code ? err.code : 'error'}).`);
   }
   if (!st.isFile()) throw new ConfigError('The API key file is not a regular file.');
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+    throw new ConfigError('The API key file is not owned by the user running the broker.');
+  }
   if ((st.mode & 0o077) !== 0) {
     throw new ConfigError('The API key file is readable by group or others; run chmod 600 on it.');
   }

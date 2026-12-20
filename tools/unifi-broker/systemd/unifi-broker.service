@@ -1,10 +1,9 @@
 # unifi-broker: create-only UniFi quarantine broker.
 # Placeholders to check before installing (see README step 8):
 #   CHANGE_ME_shared_group  the shared group (the NanoClaw service user is in it)
-#   /usr/bin/node           absolute path of Node 22 (`command -v node`); change
-#                           it if node lives elsewhere. Node installed with nvm
-#                           under a home folder will NOT work: ProtectHome hides
-#                           home folders from the service. Install Node system-wide.
+#   /opt/unifi-broker/node  a copy of the Node 22 program (README step 2). Node
+#                           run straight from ~/.nvm will NOT work: ProtectHome
+#                           hides home folders from the service.
 #   /opt/unifi-broker       where the program was copied
 #   192.168.0.1             the UDM's address (IPAddressAllow); must match
 #                           udm_base_url in the config, which must be this IP
@@ -22,7 +21,10 @@ User=unifi-broker
 Group=CHANGE_ME_shared_group
 SupplementaryGroups=CHANGE_ME_shared_group
 Environment=UNIFI_BROKER_CONFIG=/etc/unifi-broker/config.json
-ExecStart=/usr/bin/node /opt/unifi-broker/src/main.mjs
+ExecStart=/opt/unifi-broker/node /opt/unifi-broker/src/main.mjs
+# A write already sent to the UDM can take about 62 s; on stop the broker waits
+# for it, so keep this at 90 s or more.
+TimeoutStopSec=90
 Restart=always
 RestartSec=1
 # Exit status 2 means a fatal setup error (bad config, key file permissions,

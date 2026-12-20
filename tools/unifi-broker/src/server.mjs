@@ -26,7 +26,7 @@ import { logLine, describeError, rateLimitedLogger } from './log.mjs';
 export const VERSION = '1.0.0';
 export const MAX_REQUEST_BYTES = 8 * 1024;
 export const MAX_CONNECTIONS = 16;
-export const STALE_MS = 4000; // a request older than this never reaches the intent line
+export const STALE_MS = 20_000; // a request older than this never reaches the intent line. Measured from arrival, and the UDM lookups before the check are several slow HTTPS calls, so it must be well above a few seconds. NanoClaw waits 90 s.
 export const MAX_WAITING_QUARANTINES = 5;
 export const MAX_CLIENT_PAGES = 25; // 5000 clients
 export const REPLY_LINGER_MS = 2000; // after the reply is flushed, the socket is destroyed this much later
@@ -239,8 +239,10 @@ export function createHandler({
   }
 
   // Refuse if the caller has gone or the request is too old: NanoClaw gives up
-  // after 10s and tells the agent the write may or may not have happened, so a
-  // write that starts after that point would surprise everyone.
+  // after its own timeout (90 s for a quarantine) and tells the agent the write
+  // may or may not have happened, so a write that starts after that point would
+  // surprise everyone. staleMs stays well below that, and isGone() catches a
+  // caller that already left.
   function assertFresh(meta) {
     if (meta.isGone()) throw new BrokerError('request_stale', 'The caller went away before the write started, so nothing was changed.');
     if (clock() - meta.arrivedAt > staleMs) throw new BrokerError('request_stale');
@@ -442,7 +444,7 @@ export function createHandler({
     }
   }
 
-  return { handle, handleLine };
+  return { handle, handleLine, drain: () => mutex };
 }
 
 function resolveGid(groupName, groupFile) {
@@ -640,5 +642,5 @@ export async function startBroker({ config, apiKey, udm, audit, groupFile, readT
   const auditLog = audit ?? (await AuditLog.open(config.audit_log));
   const handler = createHandler({ config, udm: udmClient, audit: auditLog, verifyDelayMs, staleMs, maxWaiting });
   const { server, close } = await listen({ handler, config, groupFile, readTimeoutMs, maxConnections, lingerMs, maxLifetimeMs });
-  return { server, close, handler, audit: auditLog };
+  return { server, close, handler, audit: auditLog, drain: () => handler.drain() };
 }
