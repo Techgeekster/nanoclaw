@@ -25,6 +25,7 @@ import './permissions/index.js';
 import './agent-to-agent/index.js';
 import './self-mod/index.js';
 import './test-env/index.js';
+import './unifi/index.js'; // fork: ncl unifi → UniFi broker
 import './community-portal/index.js';
 
 // Fork: provider usage monitor (usage_update telemetry, alerts, Discord topics).

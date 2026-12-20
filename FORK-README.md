@@ -180,6 +180,7 @@ These are the easiest things to lose. If you rebuild the install, recreate them.
 | `NANOCLAW_CROSS_SESSION_ECHO` | `off` | By default NanoClaw copies each thread's messages into the agent's other sessions. Off means each thread sees only itself: no cross-thread confusion, fewer tokens. |
 | `DISCORD_INSTANCES` + `DISCORD_*_HA` / `DISCORD_*_ROBERT` | `ha,robert` + secrets | The two extra Discord bots |
 | `NANOCLAW_TESTENV_PORT_BASE` | `56000` | Port range for `ncl test-envs` Supabase stacks |
+| `NANOCLAW_UNIFI_BROKER_SOCKET` | unset (default `/run/unifi-broker/broker.sock`) | Unix socket `ncl unifi` uses to reach the UniFi broker. `NANOCLAW_UNIFI_BROKER_TIMEOUT_MS` (default `10000`) is how long it waits for an answer. |
 | `NANOCLAW_DEFAULT_MODEL` | `claude-sonnet-5` | Model for any group that doesn't set one |
 | `NANOCLAW_ABSOLUTE_CEILING_MS` | `3000000` (50 min) | The host kills a container after this long with no agent activity (default 30 min). Long test runs and e2e waits look idle, and on 2026-12-03 six PawSavvy workers were killed mid-task at 30 min. Tia chose 50. |
 | `USAGE_MONITOR_GROUPS` | `dm-with-tia` | Agent groups whose containers report Claude and ChatGPT usage (see "Usage monitor" below). (2026-12-03) |
@@ -340,6 +341,9 @@ Each entry gives the commit(s) and the reason. Run `git log upstream/main..main`
 
 ### Test environments
 - **`ncl test-envs`** (`6008c4ef`): the host runs disposable local Supabase stacks (at most 3, with a time limit) and gives the agent connection details. *Why:* agents need a real backend, and giving a container the Docker socket would mean root on the host.
+
+### UniFi broker client
+- **`ncl unifi`** (`src/modules/unifi/`): `status`, `audit` and `quarantine --mac <MAC> [--reason] [--dry-run]`. The host forwards each call over a Unix socket to the UniFi broker, a separate service on this machine that holds the gateway credential; NanoClaw never talks to the gateway. Only the agent group whose folder is `unifi-manager` (and the host) may call it, and the host works out the caller from the session the request came in on. *Why:* agent containers have no route to the LAN, and the existing `ncl` channel adds no new opening to the sandbox. There is deliberately **no verb that releases, unblocks, deletes or disables** anything: the broker only ever creates a quarantine object, and a person releases a device in the UniFi app. Until the broker is installed every call answers "UniFi broker unavailable".
 
 ### Skills added or changed
 | Skill | Where | What / why |

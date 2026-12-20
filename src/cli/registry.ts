@@ -25,6 +25,7 @@ export const GROUP_SCOPE_RESOURCES = new Set([
   'tasks',
   'templates',
   'test-envs',
+  'unifi', // fork: self-gated in its handlers to an allowlist of agent groups (modules/unifi)
 ]);
 
 export type Access = 'open' | 'approval' | 'hidden';

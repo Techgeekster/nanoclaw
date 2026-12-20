@@ -141,6 +141,7 @@ ncl help
 | approvals | list, get | Pending approval requests (read-only) |
 | templates | list | Agent templates on this machine; `--registry` lists the public library |
 | test-envs | list, get, up, env, reset, extend, down | Disposable local Supabase stacks the host runs for agents, so containers never hold the Docker socket (max 3 per host, with a TTL). See `container/skills/test-envs/SKILL.md` |
+| unifi | status, audit, quarantine | Fork. Forwards a fixed, create-only set of actions to the UniFi broker (a separate host service that holds the gateway credential) over a Unix socket. Only the `unifi-manager` agent group and the host may call it; the caller comes from the session, never an argument. No release/unblock/delete verb on purpose: a person does that in the UniFi app. `src/modules/unifi/`. |
 
 Key files: `src/cli/dispatch.ts` (dispatcher + approval handler), `src/cli/crud.ts` (generic CRUD registration), `src/cli/resources/` (per-resource definitions).
 
@@ -172,7 +173,7 @@ Per-agent-group container runtime config (provider, model, packages, MCP servers
 | Value | Behavior |
 |-------|----------|
 | `disabled` | Agent never learns about ncl (instructions excluded from CLAUDE.md). Host dispatch rejects any `cli_request`. |
-| `group` (default) | Agent can access `groups`, `sessions`, `destinations`, `members`, `tasks`, `templates`, `test-envs` only, scoped to its own agent group, plus `wirings get`/`update` on the wiring for its session's chat (an `agent-shared` session keeps at most one chat, which may not be the one it is answering); `update` can change only `engage_mode` and `engage_pattern`. `--id` and group args are auto-filled. Cross-group access rejected. `cli_scope` changes blocked. |
+| `group` (default) | Agent can access `groups`, `sessions`, `destinations`, `members`, `tasks`, `templates`, `test-envs`, `unifi` only, scoped to its own agent group, plus `wirings get`/`update` on the wiring for its session's chat (an `agent-shared` session keeps at most one chat, which may not be the one it is answering); `update` can change only `engage_mode` and `engage_pattern`. `--id` and group args are auto-filled. Cross-group access rejected. `cli_scope` changes blocked. |
 | `global` | Every resource, across groups, except host-only commands (`status`, `groups config add-mount`/`remove-mount`), which no container can run. `tasks`, `groups connect` and `sessions history` still act only on the caller's own group. Commands that need approval still wait for an admin, as at `group` scope. Set automatically for owner agent groups via `init-first-agent`. |
 
 Key files: `src/db/container-configs.ts`, `src/container-config.ts`, `src/cli/guard.ts` (scope decision; group-scope list in `src/cli/registry.ts`), `src/cli/dispatch.ts` (arg auto-fill, row filtering), `src/project-doc-compose.ts` (instructions exclusion).
